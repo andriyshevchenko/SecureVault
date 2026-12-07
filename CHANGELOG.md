@@ -58,6 +58,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added validation for loaded metadata to handle corrupted files gracefully
 - Extracted persistence functions to separate module for better testability
 
+## [3.0.0] - 2026-12-07
+
+### Changed (breaking)
+- **Secrets now live in a secret provider instead of on the local machine.** The first provider is **Azure Key Vault** in your own subscription. Secret values, secret metadata and profiles are all stored there; SecureVault keeps only non-secret settings locally.
+- The dashboard and the API are served by a single process on `http://localhost:5000` (configurable with `--port` / `SECUREVAULT_PORT`). The separate API port 3001 is gone.
+- State-changing API requests must include the header `X-SecureVault-Request: 1`.
+- `securevault list` / `profiles` / `run` talk to the vault directly and no longer need the dashboard to be running.
+
+### Added
+- Guided setup in the dashboard, with no console needed:
+  - Azure sign-in with the browser, a device code, or an existing Azure CLI session.
+  - A subscription picker covering every directory you can access.
+  - One-click provisioning of a hardened Key Vault (RBAC, soft delete, purge protection) and a vault-scoped "Key Vault Secrets Officer" role assignment.
+  - Reuse of an existing SecureVault vault in the same subscription, so a second computer connects to the same vault.
+- One-time **migration** of 2.x data (OS keychain + `metadata.json` / `profiles.json`) into the vault. It is idempotent, every value is verified by read-back, and local copies are removed only after verification. Failed items stay local for a retry.
+- Settings dialog showing the account, the vault, a link to the Azure portal, sign-out and disconnect.
+- Provider abstraction (`server/providers/provider.js`) with business rules centralised in `VaultService`.
+- `securevault` opens the dashboard in the browser automatically (`--no-open` to skip).
+
+### Security
+- No secret values, metadata or tokens are written to disk by SecureVault. Azure tokens are kept by MSAL in the OS-protected store (DPAPI / Keychain / libsecret), or in memory only, never in an unencrypted file.
+- SecureVault does not manage the Azure session lifetime; Entra ID policies do. Background operations never trigger an interactive login.
+- DNS-rebinding protection (Host allow-list), CSRF protection (required custom header, Origin check), CSP and anti-framing headers. CORS removed.
+- Input limits for titles, notes, values (24 KiB) and env var names.
+- Removed the unused GitHub Spark runtime and Vite plugin. In the browser it posted page URLs to `/_spark/*` and to the parent frame; in dev it proxied requests to the GitHub API with `$GITHUB_TOKEN`; and it shipped a 1.6 MB deploy proxy in the npm package.
+
+### Removed
+- Local secret storage in the OS keychain (`keytar` is now optional and used only to read 2.x data during migration).
+- `cors` and `http-server` dependencies.
+
 ## [2.1.2] - 2026-09-19
 
 ### Fixed
@@ -117,4 +147,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Auto-lock after inactivity
 - Browser extension
 - Tray icon support
-- Custom port configuration
+- More secret providers (AWS Secrets Manager, GCP Secret Manager, HashiCorp Vault)
+- Optional Key Vault diagnostic logs (audit trail) and IP-restricted network access

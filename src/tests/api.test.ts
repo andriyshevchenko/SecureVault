@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { ApiClient } from '../lib/api'
+import { ApiClient, ApiError, isAuthError } from '../lib/api'
 
 // Mock fetch
 global.fetch = vi.fn()
@@ -31,7 +31,7 @@ describe('ApiClient', () => {
 
       // GET requests should not set Content-Type header to avoid CORS preflights
       expect(global.fetch).toHaveBeenCalledWith(
-        'http://localhost:3001/api/secrets',
+        '/api/secrets',
         expect.objectContaining({
           headers: expect.not.objectContaining({
             'Content-Type': expect.anything(),
@@ -71,7 +71,7 @@ describe('ApiClient', () => {
       const result = await ApiClient.createSecret(newSecret)
 
       expect(global.fetch).toHaveBeenCalledWith(
-        'http://localhost:3001/api/secrets',
+        '/api/secrets',
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify(newSecret),
@@ -98,7 +98,7 @@ describe('ApiClient', () => {
       const result = await ApiClient.updateSecret('1', updatedSecret)
 
       expect(global.fetch).toHaveBeenCalledWith(
-        'http://localhost:3001/api/secrets/1',
+        '/api/secrets/1',
         expect.objectContaining({
           method: 'PUT',
           body: JSON.stringify(updatedSecret),
@@ -117,7 +117,7 @@ describe('ApiClient', () => {
       await ApiClient.deleteSecret('1')
 
       expect(global.fetch).toHaveBeenCalledWith(
-        'http://localhost:3001/api/secrets/1',
+        '/api/secrets/1',
         expect.objectContaining({
           method: 'DELETE',
         })
@@ -137,6 +137,36 @@ describe('ApiClient', () => {
       const result = await ApiClient.checkHealth()
 
       expect(result).toEqual(healthResponse)
+    })
+  })
+
+  describe('CSRF header', () => {
+    it('sends X-SecureVault-Request on writes but not on reads', async () => {
+      const fetchMock = global.fetch as ReturnType<typeof vi.fn>
+      fetchMock.mockResolvedValue({ ok: true, status: 204 })
+
+      await ApiClient.deleteSecret('1')
+      const writeHeaders = fetchMock.mock.calls[0][1].headers as Headers
+      expect(writeHeaders.get('X-SecureVault-Request')).toBe('1')
+
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [] })
+      await ApiClient.getSecrets()
+      const readHeaders = fetchMock.mock.calls[1][1].headers as Headers
+      expect(readHeaders.get('X-SecureVault-Request')).toBeNull()
+    })
+  })
+
+  describe('errors', () => {
+    it('exposes the server error code so the UI can react to an expired sign-in', async () => {
+      ;(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: 'Sign-in required', code: 'AUTH_REQUIRED' }),
+      })
+      const err = await ApiClient.getSecrets().catch((e) => e)
+      expect(err).toBeInstanceOf(ApiError)
+      expect(err.code).toBe('AUTH_REQUIRED')
+      expect(isAuthError(err)).toBe(true)
     })
   })
 })

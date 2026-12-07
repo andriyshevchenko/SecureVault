@@ -1,7 +1,11 @@
-import { useState, useEffect, useMemo } from 'react'
-import { Secret, SecretCategory, SecretFormData, Profile, ProfileFormData } from '@/lib/types'
-import { ApiClient } from '@/lib/api'
-import { Plus } from '@phosphor-icons/react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
+import { Secret, SecretCategory, SecretFormData, Profile, ProfileFormData, AppStatus, Job, MigrationReport } from '@/lib/types'
+import { ApiClient, isAuthError, isNotConfigured } from '@/lib/api'
+import { Plus, Gear, CloudArrowUp, Vault } from '@phosphor-icons/react'
+import { SetupWizard, SetupStep } from '@/components/setup/SetupWizard'
+import { SettingsDialog } from '@/components/setup/SettingsDialog'
+import { MigrationPanel } from '@/components/setup/MigrationPanel'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -27,27 +31,83 @@ function App() {
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [isProfileDialogOpen, setIsProfileDialogOpen] = useState(false)
   const [editingProfile, setEditingProfile] = useState<Profile | null>(null)
+  const [status, setStatus] = useState<AppStatus | null>(null)
+  const [statusError, setStatusError] = useState<string | null>(null)
+  const [migrationDeferred, setMigrationDeferred] = useState(false)
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false)
+  const [isMigrationOpen, setIsMigrationOpen] = useState(false)
 
-  // Load secrets from backend on mount
+  const refreshStatus = useCallback(async () => {
+    try {
+      const next = await ApiClient.getStatus()
+      setStatus(next)
+      setStatusError(null)
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Failed to reach SecureVault')
+    }
+  }, [])
+
   useEffect(() => {
+    refreshStatus()
+  }, [refreshStatus])
+
+  // While a sign-in is in progress, poll so the dashboard notices completion
+  // (and shows the device code as soon as Microsoft issues it).
+  useEffect(() => {
+    if (!status?.auth.pending) return
+    const t = setTimeout(refreshStatus, 1500)
+    return () => clearTimeout(t)
+  }, [status, refreshStatus])
+
+  const setupStep: SetupStep | null = !status
+    ? null
+    : !status.auth.signedIn
+      ? 'signin'
+      : !status.configured
+        ? 'vault'
+        : status.migration.found && !migrationDeferred && !status.migration.lastRun
+          ? 'migrate'
+          : null
+  const ready = Boolean(status && setupStep === null)
+
+  // Load secrets and profiles once setup is complete.
+  useEffect(() => {
+    if (!ready) return
+    let cancelled = false
     const loadSecrets = async () => {
       try {
         setIsLoading(true)
         setError(null)
-        const data = await ApiClient.getSecrets()
+        const [data, profileData] = await Promise.all([ApiClient.getSecrets(), ApiClient.getProfiles()])
+        if (cancelled) return
         setSecrets(data)
-        const profileData = await ApiClient.getProfiles()
         setProfiles(profileData)
       } catch (err) {
+        if (cancelled) return
+        if (isAuthError(err) || isNotConfigured(err)) {
+          refreshStatus()
+          return
+        }
         setError(err instanceof Error ? err.message : 'Failed to load secrets')
-        toast.error('Failed to connect to backend. Please make sure the server is running.')
       } finally {
-        setIsLoading(false)
+        if (!cancelled) setIsLoading(false)
       }
     }
-
     loadSecrets()
-  }, [])
+    return () => {
+      cancelled = true
+    }
+  }, [ready, status?.provider?.vaultUri, refreshStatus])
+
+  // Any write that fails because the Azure session ended sends the user back to sign-in.
+  const handleApiError = (err: unknown, fallback: string) => {
+    if (isAuthError(err) || isNotConfigured(err)) {
+      toast.error(err instanceof Error ? err.message : fallback)
+      refreshStatus()
+      return
+    }
+    toast.error(err instanceof Error ? err.message : fallback)
+  }
 
   const handleAddSecret = async (data: SecretFormData) => {
     try {
@@ -61,7 +121,7 @@ function App() {
       toast.success('Secret added successfully')
       setIsDialogOpen(false)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to add secret')
+      handleApiError(err, 'Failed to add secret')
     }
   }
 
@@ -85,7 +145,7 @@ function App() {
       setEditingSecret(null)
       setIsDialogOpen(false)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to update secret')
+      handleApiError(err, 'Failed to update secret')
     }
   }
 
@@ -95,12 +155,12 @@ function App() {
       setSecrets((current) => current.filter((secret) => secret.id !== id))
       toast.success('Secret deleted successfully')
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to delete secret')
+      handleApiError(err, 'Failed to delete secret')
     }
   }
 
   const handleOpenEdit = (secret: Secret) => {
-    // Secret values never leave the keychain, so the edit form opens without a
+    // Secret values are never sent to the browser, so the edit form opens without a
     // prefilled value; leaving it blank keeps the existing value.
     setEditingSecret(secret)
     setIsDialogOpen(true)
@@ -123,7 +183,7 @@ function App() {
       toast.success('Profile created successfully')
       setIsProfileDialogOpen(false)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create profile')
+      handleApiError(err, 'Failed to create profile')
     }
   }
 
@@ -143,7 +203,7 @@ function App() {
       setEditingProfile(null)
       setIsProfileDialogOpen(false)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to update profile')
+      handleApiError(err, 'Failed to update profile')
     }
   }
 
@@ -153,7 +213,7 @@ function App() {
       setProfiles((current) => current.filter((profile) => profile.id !== id))
       toast.success('Profile deleted successfully')
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to delete profile')
+      handleApiError(err, 'Failed to delete profile')
     }
   }
 
@@ -215,21 +275,43 @@ function App() {
 
   const hasGroups = groupedSecrets.length > 0
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
-        <div className="text-center" role="status" aria-live="polite" aria-busy="true">
-          <div 
-            className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-accent"
-            aria-hidden="true"
-          ></div>
-          <p className="mt-4 text-muted-foreground">Loading secrets...</p>
-        </div>
+  const loadingScreen = (label: string) => (
+    <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
+      <div className="text-center" role="status" aria-live="polite" aria-busy="true">
+        <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-accent" aria-hidden="true"></div>
+        <p className="mt-4 text-muted-foreground">{label}</p>
       </div>
+    </div>
+  )
+
+  if (!status && !statusError) {
+    return loadingScreen('Starting SecureVault...')
+  }
+
+  if (status && setupStep) {
+    return (
+      <>
+        <SetupWizard
+          status={status}
+          step={setupStep}
+          onRefresh={refreshStatus}
+          onMigrationDone={() => {
+            setMigrationDeferred(true)
+            refreshStatus()
+          }}
+        />
+        <Toaster position="top-right" />
+      </>
     )
   }
 
-  if (error) {
+  if (isLoading && !statusError) {
+    return loadingScreen('Loading secrets from your vault...')
+  }
+
+  const displayError = statusError ?? error
+  if (displayError) {
+    const error = displayError
     return (
       <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
         <div className="text-center max-w-md">
@@ -243,7 +325,9 @@ function App() {
           <h2 className="text-xl font-bold mb-2">Connection Error</h2>
           <p className="text-muted-foreground mb-4">{error}</p>
           <p className="text-sm text-muted-foreground">
-            Please start the backend server from the project root: <code className="bg-card px-2 py-1 rounded">npm run server</code> or, if installed globally, run <code className="bg-card px-2 py-1 rounded">securevault</code>.
+            {statusError
+              ? <>SecureVault is not running. Start it again with <code className="bg-card px-2 py-1 rounded">securevault</code>.</>
+              : 'Your vault could not be reached. Check your internet connection and try again.'}
           </p>
           <Button 
             onClick={() => window.location.reload()} 
@@ -266,8 +350,9 @@ function App() {
             <div className="flex items-center justify-between">
               <div>
                 <h1 className="text-3xl font-bold tracking-tight">SecureVault</h1>
-                <p className="text-sm text-muted-foreground mt-1">
-                  Manage your secrets securely
+                <p className="text-sm text-muted-foreground mt-1 flex items-center gap-1.5">
+                  <Vault size={14} />
+                  {status?.provider ? `Azure Key Vault · ${status.provider.vaultName}` : 'Manage your secrets securely'}
                 </p>
               </div>
               <div className="flex items-center gap-4">
@@ -310,12 +395,27 @@ function App() {
                     Add Profile
                   </Button>
                 )}
+                <Button variant="ghost" size="icon" onClick={() => setIsSettingsOpen(true)} aria-label="Settings">
+                  <Gear size={20} />
+                </Button>
               </div>
             </div>
           </div>
         </header>
 
         <main className="max-w-6xl mx-auto px-6 py-8">
+          {status?.migration.found && (
+            <div className="mb-6 flex flex-col sm:flex-row sm:items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+              <CloudArrowUp size={22} className="text-amber-300 shrink-0" />
+              <p className="text-sm flex-1">
+                {status.migration.secrets} secret(s) and {status.migration.profiles} profile(s) are still stored on this computer from the previous
+                version. Move them to your vault so nothing sensitive stays local.
+              </p>
+              <Button size="sm" onClick={() => setIsMigrationOpen(true)} className="bg-accent text-accent-foreground hover:bg-accent/90">
+                Migrate
+              </Button>
+            </div>
+          )}
           {activeTab === 'secrets' ? (
             <>
               <div className="flex flex-col md:flex-row gap-4 mb-8">
@@ -479,6 +579,42 @@ function App() {
         mode={editingProfile ? 'edit' : 'add'}
         secrets={secrets}
       />
+
+      {status && (
+        <SettingsDialog open={isSettingsOpen} onOpenChange={setIsSettingsOpen} status={status} onChanged={refreshStatus} />
+      )}
+
+      {status && (
+        <Dialog open={isMigrationOpen} onOpenChange={setIsMigrationOpen}>
+          <DialogContent className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Move local secrets to your vault</DialogTitle>
+              <DialogDescription>One-time migration from the previous version of SecureVault.</DialogDescription>
+            </DialogHeader>
+            <MigrationPanel
+              info={status.migration}
+              initialJob={
+                status.jobs.migration?.status === 'running' ? (status.jobs.migration as Job<MigrationReport>) : null
+              }
+              onFinished={async () => {
+                setIsMigrationOpen(false)
+                await refreshStatus()
+                try {
+                  const [data, profileData] = await Promise.all([ApiClient.getSecrets(), ApiClient.getProfiles()])
+                  setSecrets(data)
+                  setProfiles(profileData)
+                } catch (err) {
+                  handleApiError(err, 'Failed to reload secrets')
+                }
+              }}
+              onAuthRequired={() => {
+                setIsMigrationOpen(false)
+                refreshStatus()
+              }}
+            />
+          </DialogContent>
+        </Dialog>
+      )}
 
       <Toaster position="top-right" />
     </div>

@@ -1,15 +1,17 @@
 {
     "name": "@mcborov01/securevault",
     "private": false,
-    "version": "2.1.2",
+    "version": "3.0.0",
     "type": "module",
-    "description": "Secure secret manager with OS keychain integration - runs locally on your machine",
+    "description": "Secret manager backed by Azure Key Vault (provider-based) with a local dashboard and env-var injection for any command",
     "keywords": [
         "secrets",
-        "keychain",
+        "azure-key-vault",
+        "key-vault",
         "password-manager",
         "security",
-        "vault"
+        "vault",
+        "env"
     ],
     "author": "andriyshevchenko",
     "license": "MIT",
@@ -27,7 +29,7 @@
     "scripts": {
         "dev": "vite",
         "server": "node server/index.js",
-        "server:dev": "node --watch server/index.js",
+        "server:dev": "cross-env SECUREVAULT_ALLOWED_ORIGINS=http://localhost:5173 node --watch server/index.js",
         "start": "node bin/securevault.js",
         "build": "vite build",
         "lint": "eslint .",
@@ -39,11 +41,10 @@
         "preview": "vite preview"
     },
     "dependencies": {
-        "cors": "^2.8.5",
+        "@azure/identity": "^4.14.1",
+        "@azure/keyvault-secrets": "^4.12.0",
         "cross-spawn": "^7.0.6",
-        "express": "^5.2.0",
-        "http-server": "^14.1.1",
-        "keytar": "^7.9.0"
+        "express": "^5.2.0"
     },
     "devDependencies": {
         "@eslint/js": "^9.21.0",
@@ -86,7 +87,6 @@
         "@testing-library/jest-dom": "^6.6.3",
         "@testing-library/react": "^16.0.1",
         "@testing-library/user-event": "^14.5.2",
-        "@types/cors": "^2.8.17",
         "@types/express": "^5.0.1",
         "@types/jest": "^29.5.14",
         "@types/node": "^22.13.9",
@@ -142,15 +142,29 @@
     },
     "files": [
         "dist",
+        "server/app.js",
+        "server/azureSetup.js",
+        "server/config.js",
+        "server/errors.js",
         "server/index.js",
-        "server/metadataStore.js",
-        "server/profileStore.js",
+        "server/jobs.js",
         "server/jsonStore.js",
+        "server/metadataStore.js",
+        "server/migration.js",
+        "server/profileStore.js",
+        "server/runtime.js",
+        "server/vaultService.js",
+        "server/legacy",
+        "server/providers",
         "bin",
         "README.md",
         "LICENSE"
     ],
     "publishConfig": {
         "access": "public"
+    },
+    "optionalDependencies": {
+        "@azure/identity-cache-persistence": "^1.3.3",
+        "keytar": "^7.9.0"
     }
 }

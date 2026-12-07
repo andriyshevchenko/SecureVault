@@ -2,7 +2,6 @@
 
 import { spawn } from 'child_process';
 import { readFileSync } from 'fs';
-import { createServer } from 'net';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -15,120 +14,131 @@ const VERSION = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8')).
 function printHelp() {
   console.log(`
 TOOL: SecureVault v${VERSION}
-PURPOSE: Secure secret manager. Stores secrets in the OS keychain. Injects secrets as environment variables into any command via profiles.
-SECURITY: Raw secret values are NEVER returned by any API endpoint. Secret values leave the OS keychain only when injected into a command via "securevault run --profile". An AI agent using this tool cannot read secret values — it can only inject them into processes via profiles.
+PURPOSE: Secret manager. Secrets are stored in Azure Key Vault (nothing sensitive is kept on this computer). Injects secrets as environment variables into any command via profiles.
+SECURITY: Raw secret values are NEVER returned by any API endpoint or printed. A secret value leaves the vault only when injected into a command via "securevault run --profile". An AI agent using this tool cannot read secret values — it can only inject them into processes via profiles.
 
 COMMANDS:
-  securevault                               Start the web UI (frontend on :5000, API on :3001).
+  securevault                               Start the dashboard (http://localhost:5000) and open it in the browser.
+                                            Everything else — Azure sign-in, choosing a subscription, creating the vault,
+                                            migrating old local secrets, managing secrets and profiles — is done there.
+                                            Options: --port <n> (or SECUREVAULT_PORT), --no-open
   securevault run <command> --profile <name>  Execute <command> with secrets from <name> profile injected as environment variables.
                                             Use "--" before <command> (securevault run --profile <name> -- <command>) so the command keeps its own flags.
                                             Add "--detach" to launch the command in the background and return immediately.
-  securevault health                        Returns OK if the backend API (port 3001) is reachable. Use this to check before calling other commands.
-  securevault list                          Print all stored secret titles, categories, and dates. Does NOT print secret values.
-  securevault profiles                      Print all profiles with their environment variable mappings.
+  securevault health                        Check the configuration, the Azure sign-in and access to the vault.
+  securevault list                          Print all stored secret titles and categories. Does NOT print secret values.
+  securevault profiles                      Print all profiles with their environment variable names.
   securevault install-skill [--claude|--copilot|--codex|--all|--path <dir>]  Install the SecureVault AI skill so your coding agent knows to inject secrets via profiles (opt-in; auto-detects installed agents).
   securevault uninstall-skill [--claude|--copilot|--codex]  Remove the installed SecureVault AI skill.
   securevault --help                        Print this message.
 
 WORKFLOW FOR AI AGENTS:
-  Step 1: Run "securevault health" to check if the backend is running. If it fails, run "securevault" to start it.
-  Step 2: Run "securevault list" to see available secrets.
-  Step 3: Run "securevault profiles" to see available profiles and their env var mappings.
-  Step 4: Run "securevault run <your-command> --profile <name>" to execute a command with secrets injected.
-  IMPORTANT: You do NOT need secret values. Use profiles to inject secrets into commands. The value is resolved from the OS keychain at runtime and never exposed to you.
+  Step 1: Run "securevault health". If it reports that setup or sign-in is needed, ask the user to run "securevault" and finish it in the dashboard.
+  Step 2: Run "securevault profiles" to see available profiles and their env var names.
+  Step 3: Run "securevault run --profile <name> -- <your-command>" to execute a command with secrets injected.
+  IMPORTANT: You do NOT need secret values. Use profiles to inject them. Values are resolved from the vault at runtime and never exposed to you.
 
 KEY CONCEPTS:
-  - Secret: A named credential stored in the OS keychain (title, category). Created via web UI or API. Values are stored in the OS keychain and never returned in API responses.
-  - Profile: A named set of mappings from environment variable names to secret IDs. Created via web UI or API.
-  - When you run "securevault run <cmd> --profile <name>", each mapping in the profile resolves the secret value from the keychain and sets it as an environment variable before spawning <cmd>.
+  - Secret: a named credential (title, category, notes) stored in the vault. Created in the dashboard.
+  - Profile: a named set of mappings from environment variable names to secrets. Created in the dashboard.
 
-REST API (requires backend running on localhost:3001):
-  GET    /api/secrets                  List all secrets (returns JSON array with id, title, category, notes, preview, createdAt, updatedAt — NO raw values)
-  POST   /api/secrets                  Create secret. Body: {id, title, value, category, notes?, createdAt, updatedAt}
+REST API (dashboard running on localhost:5000; write requests require the header "X-SecureVault-Request: 1"):
+  GET    /api/secrets                  List secrets (id, title, category, notes, preview, createdAt, updatedAt — NO raw values)
+  POST   /api/secrets                  Create secret. Body: {id, title, value, category, notes?}
   PUT    /api/secrets/:id              Update secret. Body: partial fields to update.
   DELETE /api/secrets/:id              Delete secret. Returns 204.
-  GET    /api/profiles                 List all profiles (returns JSON array with id, name, mappings[], createdAt, updatedAt)
-  POST   /api/profiles                 Create profile. Body: {id, name, mappings: [{envVar, secretId}], createdAt, updatedAt}
+  GET    /api/profiles                 List profiles (id, name, mappings[], createdAt, updatedAt)
+  POST   /api/profiles                 Create profile. Body: {id, name, mappings: [{envVar, secretId}]}
   PUT    /api/profiles/:id             Update profile. Body: partial fields to update.
   DELETE /api/profiles/:id             Delete profile. Returns 204.
-  GET    /api/health                   Returns {status: "ok", service: "SecureVault Backend"}
+  GET    /api/health                   Returns {status: "ok"}
 
 CATEGORIES (for secret creation): password, api-key, token, certificate, note, other
-
-OUTPUT FORMAT: All API responses are JSON. CLI commands print human-readable text to stdout.
 `.trim());
 }
 
+async function loadRuntime() {
+  const { createRuntime } = await import('../server/runtime.js');
+  return createRuntime();
+}
+
+function explain(err) {
+  if (err?.code === 'NOT_CONFIGURED') return 'SecureVault is not connected to a vault yet. Run `securevault` and finish setup in the dashboard.';
+  if (err?.code === 'AUTH_REQUIRED') return 'Azure sign-in is missing or expired. Run `securevault` and sign in from the dashboard.';
+  return err?.message ?? String(err);
+}
+
 async function checkHealth() {
-  // Core functionality — what `securevault run` actually needs: the OS
-  // keychain and the local profiles.json. Neither requires the backend or
-  // frontend servers, which only exist to power the web UI (creating/editing
-  // secrets and profiles in the browser, and the `list`/`profiles` commands).
-  let coreOk = true;
+  let ok = true;
+  const runtime = await loadRuntime();
+  const config = runtime.config();
 
-  try {
-    const keytar = (await import('keytar')).default;
-    // Harmless lookup: returns null for a nonexistent entry, never throws
-    // just because the credential is absent — only on real keychain failures.
-    await keytar.getPassword('SecureVault', '__securevault_health_check__');
-    console.log('✅ OS keychain is accessible and will be used for secure storage');
-  } catch (err) {
-    coreOk = false;
-    console.error(`❌ OS keychain check failed: ${err.message}`);
+  if (!runtime.isConfigured()) {
+    console.error('❌ Not connected to a vault yet. Run `securevault` and finish setup in the dashboard.');
+    ok = false;
+  } else {
+    console.log(`✅ Provider: Azure Key Vault ${config.provider.vaultName} (${config.provider.vaultUri})`);
+  }
+
+  const auth = await runtime.auth.status({ verify: true });
+  if (auth.signedIn) {
+    console.log(`✅ Signed in to Azure as ${auth.account?.username ?? 'unknown'} (${auth.method})`);
+  } else {
+    ok = false;
+    console.error(`❌ ${auth.expired ? 'Azure sign-in expired' : 'Not signed in to Azure'}. Run \`securevault\` and sign in from the dashboard.`);
+  }
+  console.log(
+    auth.persistence.available
+      ? '✅ Sign-in is remembered in the OS-protected credential store'
+      : 'ℹ️  OS-protected token cache unavailable: browser/device-code sign-in lasts only while the dashboard runs'
+  );
+
+  if (ok) {
+    try {
+      await runtime.getService().provider.check();
+      console.log('✅ The vault is reachable and you have access');
+    } catch (err) {
+      ok = false;
+      console.error(`❌ Vault check failed: ${explain(err)}`);
+    }
   }
 
   try {
-    const { loadProfiles } = await import('../server/profileStore.js');
-    const profiles = await loadProfiles();
-    console.log(`✅ Profiles store is readable (${profiles.length} profile(s))`);
-  } catch (err) {
-    coreOk = false;
-    console.error(`❌ Profiles store check failed: ${err.message}`);
-  }
-
-  // Web UI backend — informational only. `securevault run` never talks to
-  // it, so a down backend must not make health report a failure.
-  try {
-    const res = await fetch('http://localhost:3001/api/health');
-    if (res.ok) {
-      const data = await res.json();
-      console.log(`✅ Web UI backend is running (status: ${data.status})`);
-    } else {
-      console.log(`ℹ️  Web UI backend returned HTTP ${res.status} (only needed for 'list'/'profiles'/the browser UI, not for 'run')`);
+    const { createLegacyStore } = await import('../server/legacy/legacyStore.js');
+    const { inspectLegacy } = await import('../server/migration.js');
+    const legacy = inspectLegacy(createLegacyStore({ configDir: runtime.configStore.dir }));
+    if (legacy.found) {
+      console.log(`ℹ️  ${legacy.secrets} secret(s) / ${legacy.profiles} profile(s) are still stored locally — migrate them from the dashboard.`);
     }
   } catch {
-    console.log("ℹ️  Web UI backend is not running (only needed for 'list'/'profiles'/the browser UI, not for 'run'). Start it with: securevault");
+    // informational only
   }
 
-  process.exit(coreOk ? 0 : 1);
+  process.exit(ok ? 0 : 1);
 }
 
 async function listSecrets() {
   try {
-    const res = await fetch('http://localhost:3001/api/secrets');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const secrets = await res.json();
+    const secrets = await (await loadRuntime()).getService().listSecrets();
     if (secrets.length === 0) {
-      console.log('No secrets stored. Add one via the web UI.');
+      console.log('No secrets stored. Add one in the dashboard (run `securevault`).');
       return;
     }
     console.log(`Found ${secrets.length} secret(s):\n`);
     for (const s of secrets) {
       console.log(`  • ${s.title} (${s.category}) — updated ${new Date(s.updatedAt).toLocaleDateString()}`);
     }
-  } catch {
-    console.error('❌ Could not fetch secrets. Is the backend running? Start it with: securevault');
+  } catch (err) {
+    console.error(`❌ Could not list secrets: ${explain(err)}`);
     process.exit(1);
   }
 }
 
 async function listProfiles() {
   try {
-    const res = await fetch('http://localhost:3001/api/profiles');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const profiles = await res.json();
+    const profiles = await (await loadRuntime()).getService().listProfiles();
     if (profiles.length === 0) {
-      console.log('No profiles yet. Create one via the web UI.');
+      console.log('No profiles yet. Create one in the dashboard (run `securevault`).');
       return;
     }
     console.log(`Found ${profiles.length} profile(s):\n`);
@@ -138,20 +148,45 @@ async function listProfiles() {
         console.log(`     ${m.envVar} → [secret]`);
       }
     }
-    console.log(`\nUsage: securevault run <command> --profile <name>`);
-  } catch {
-    console.error('❌ Could not fetch profiles. Is the backend running? Start it with: securevault');
+    console.log(`\nUsage: securevault run --profile <name> -- <command>`);
+  } catch (err) {
+    console.error(`❌ Could not list profiles: ${explain(err)}`);
     process.exit(1);
   }
 }
 
+function openBrowser(url) {
+  const [cmd, args] =
+    process.platform === 'win32'
+      ? ['cmd', ['/c', 'start', '', url]]
+      : process.platform === 'darwin'
+        ? ['open', [url]]
+        : ['xdg-open', [url]];
+  try {
+    const child = spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true });
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    // Opening the browser is a convenience only.
+  }
+}
+
+function optionValue(args, name) {
+  const i = args.indexOf(name);
+  return i !== -1 && i + 1 < args.length ? args[i + 1] : undefined;
+}
+
 // Check for subcommands
 const args = process.argv.slice(2);
+const cmd = args[0] && !args[0].startsWith('-') ? args[0] : undefined;
 
-// Checked directly against the raw args (not the `cmd` filter below, which
-// deliberately excludes anything starting with "--" and previously made
-// "--help"/"--version" fall through to starting the whole server).
-if (args.includes('--help') || args.includes('-h') || args.includes('help')) {
+if (cmd === 'run') {
+  const { runCommand } = await import('./run.js');
+  process.exit(await runCommand(args.slice(1)));
+}
+
+// Checked against the raw args (after `run`, whose child command may carry its own flags).
+if (args.includes('--help') || args.includes('-h') || cmd === 'help') {
   printHelp();
   process.exit(0);
 }
@@ -161,17 +196,9 @@ if (args.includes('--version') || args.includes('-v')) {
   process.exit(0);
 }
 
-const cmd = args.find(a => !a.startsWith('--'));
-
-if (cmd === 'run') {
-  const { runCommand } = await import('./run.js');
-  const exitCode = await runCommand(args.slice(1));
-  process.exit(exitCode);
-}
-
 if (cmd === 'health') {
   await checkHealth();
-  process.exit(0); // defensive: checkHealth() always exits itself, but never fall through to server-start if that ever changes
+  process.exit(0);
 }
 
 if (cmd === 'list') {
@@ -194,120 +221,36 @@ if (cmd === 'uninstall-skill') {
   process.exit(await uninstallSkill(args));
 }
 
+if (cmd) {
+  console.error(`Unknown command: ${cmd}. Run \`securevault --help\`.`);
+  process.exit(1);
+}
+
 console.log('🔒 Starting SecureVault...\n');
+const { startServer, resolvePort } = await import('../server/index.js');
 
-// Fail early with a clear message if a port is taken (e.g. SecureVault already
-// running), instead of letting a child crash with a raw EADDRINUSE stack trace.
-function isPortFree(port) {
-  return new Promise((resolve) => {
-    const tester = createServer()
-      .once('error', () => resolve(false))
-      .once('listening', () => tester.close(() => resolve(true)))
-      .listen(port, '127.0.0.1');
-  });
-}
-
-for (const port of [3001, 5000]) {
-  if (!(await isPortFree(port))) {
-    console.error(`❌ Port ${port} is already in use. Is SecureVault already running?`);
-    console.error('   Stop the other instance (or free the port), then try again.');
-    process.exit(1);
+let started;
+try {
+  started = await startServer({ port: optionValue(args, '--port') });
+} catch (err) {
+  if (err?.code === 'EADDRINUSE') {
+    const port = resolvePort(optionValue(args, '--port'));
+    console.error(`❌ Port ${port} is already in use. Is SecureVault already running? Open http://localhost:${port}`);
+    console.error('   Or start it on another port: securevault --port 5050');
+  } else {
+    console.error('❌ Failed to start SecureVault:', err.message);
   }
-}
-
-// Poll a URL until it responds (any HTTP reply means the server is listening)
-// or we hit the timeout. Used so we only report "running" once servers are up.
-async function waitForServer(url, { timeoutMs = 20000, intervalMs = 250 } = {}) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      await fetch(url);
-      return true;
-    } catch {
-      await new Promise((r) => setTimeout(r, intervalMs));
-    }
-  }
-  return false;
-}
-
-// On Windows, spawning with shell:true wraps the process in cmd.exe, so a plain
-// child.kill() only kills the shell and leaves node/http-server orphaned holding
-// their ports. Kill the whole tree instead.
-function killTree(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  if (process.platform === 'win32' && child.pid) {
-    try {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-      return;
-    } catch {
-      // fall through to child.kill()
-    }
-  }
-  child.kill();
-}
-
-// Start backend server
-console.log('Starting backend API server on http://localhost:3001...');
-const backendProcess = spawn('node', [join(rootDir, 'server', 'index.js')], {
-  stdio: 'inherit',
-  cwd: rootDir,
-  shell: true
-});
-
-backendProcess.on('error', (err) => {
-  console.error('Failed to start backend:', err);
   process.exit(1);
-});
+}
 
-// Start frontend server
-console.log('Starting frontend server on http://localhost:5000...');
-const frontendProcess = spawn('npx', ['http-server', join(rootDir, 'dist'), '-p', '5000', '-c-1', '--silent'], {
-  stdio: 'inherit',
-  cwd: rootDir,
-  shell: true
-});
+console.log(`✅ SecureVault is running: ${started.url}`);
+console.log('   Sign in, set up the vault and manage secrets in the browser. Press Ctrl+C to stop.\n');
+if (!args.includes('--no-open')) openBrowser(started.url);
 
-frontendProcess.on('error', (err) => {
-  console.error('Failed to start frontend:', err);
-  killTree(backendProcess);
-  process.exit(1);
-});
-
-// Handle process termination
-const cleanup = () => {
-  console.log('\n\n🛑 Shutting down SecureVault...');
-  killTree(backendProcess);
-  killTree(frontendProcess);
-  process.exit(0);
+const shutdown = () => {
+  console.log('\n🛑 Shutting down SecureVault...');
+  started.server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
 };
-
-process.on('SIGINT', cleanup);
-process.on('SIGTERM', cleanup);
-
-frontendProcess.on('exit', () => {
-  killTree(backendProcess);
-  process.exit(0);
-});
-
-backendProcess.on('exit', () => {
-  killTree(frontendProcess);
-  process.exit(0);
-});
-
-// Only tell the user it's ready once both servers actually respond.
-console.log('Waiting for servers to become ready...');
-const backendReady = await waitForServer('http://localhost:3001/api/health');
-const frontendReady = await waitForServer('http://localhost:5000/');
-
-if (backendReady && frontendReady) {
-  console.log('\n✅ SecureVault is running!');
-  console.log('   Frontend:    http://localhost:5000');
-  console.log('   Backend API: http://localhost:3001');
-  console.log('');
-} else {
-  console.log('\n⚠️  SecureVault started, but a server did not become ready in time:');
-  console.log(`   Backend API (http://localhost:3001): ${backendReady ? 'ready' : 'not responding'}`);
-  console.log(`   Frontend (http://localhost:5000):    ${frontendReady ? 'ready' : 'not responding'}`);
-  console.log('   Give it a few more seconds, or check the output above for errors.');
-  console.log('');
-}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

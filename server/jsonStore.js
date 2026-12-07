@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 
-function computeConfigDir(baseDirOverride = null) {
+export function computeConfigDir(baseDirOverride = null) {
   if (baseDirOverride) return baseDirOverride;
   const homeDir = os.homedir();
   if (process.platform === 'win32') {
