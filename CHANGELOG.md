@@ -58,6 +58,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added validation for loaded metadata to handle corrupted files gracefully
 - Extracted persistence functions to separate module for better testability
 
+## [3.0.0] - 2026-12-07
+
+### Changed (breaking)
+- **Secrets now live in a secret provider instead of on the local machine.** The first provider is **Azure Key Vault** in your own subscription. Secret values, secret metadata and profiles are all stored there; SecureVault keeps only non-secret settings locally.
+- The dashboard and the API are served by a single process on `http://127.0.0.1:5000`, or the next free port (fixed with `--port` / `SECUREVAULT_PORT`). The separate API port 3001 is gone.
+- Every API request must include the per-launch session token (`X-SecureVault-Token`, stored in `session.json`).
+- Requires Node.js 22+ (required by the Azure SDK).
+- `securevault run` no longer starts the command when a mapped secret is missing; pass `--allow-missing` to opt in.
+- Secret and profile ids must be lowercase (Key Vault names are case-insensitive).
+- `securevault list` / `profiles` / `run` talk to the vault directly and no longer need the dashboard to be running.
+
+### Added
+- Guided setup in the dashboard, with no console needed:
+  - Azure sign-in with the browser, a device code, or an existing Azure CLI session.
+  - A subscription picker covering every directory you can access.
+  - One-click provisioning of a hardened Key Vault (RBAC, soft delete, purge protection) and a vault-scoped "Key Vault Secrets Officer" role assignment.
+  - Reuse of **your own** existing SecureVault vault (tagged with your object id), so a second computer connects to the same vault. Vaults of other users in a shared subscription are never picked up.
+  - Permissions are checked before anything is created; an existing resource group is used as-is.
+- One-time **migration** of 2.x data (OS keychain + `metadata.json` / `profiles.json`) into the vault. It is idempotent, every value is verified by read-back, and local copies are removed only after verification. Failed items stay local for a retry.
+- Settings dialog showing the account, the vault, a link to the Azure portal, sign-out and disconnect.
+- Provider abstraction (`server/providers/provider.js`) with business rules centralised in `VaultService`.
+- `securevault` opens the dashboard in the browser automatically (`--no-open` to skip). If it is already running, it opens the running one.
+
+### Security
+- No secret values, metadata or tokens are written to disk by SecureVault. Azure tokens are kept by MSAL in the OS-protected store (DPAPI / Keychain / libsecret), or in memory only, never in an unencrypted file.
+- SecureVault does not manage the Azure session lifetime; Entra ID policies do. Background operations never trigger an interactive login.
+- Per-launch API session token: other local users and processes, and other websites, cannot use the API.
+- DNS-rebinding protection (Host allow-list), Origin check, a strict CSP with no third-party hosts (fonts bundled) and anti-framing headers. CORS removed.
+- The OS token store is probed at start-up; a broken keyring can no longer crash the process.
+- All tokens are requested with CAE, so Key Vault and ARM share one token cache.
+- Subscriptions in other directories (guest / multi-tenant accounts) get tokens for their own tenant.
+- Input limits for titles, notes, values (24 KiB) and env var names.
+- Removed the unused GitHub Spark runtime and Vite plugin. In the browser it posted page URLs to `/_spark/*` and to the parent frame; in dev it proxied requests to the GitHub API with `$GITHUB_TOKEN`; and it shipped a 1.6 MB deploy proxy in the npm package.
+
+### Reliability
+- Every write re-reads what it changes from the vault, so a stale cache cannot resurrect a deleted secret or undo a change made on another computer. Deleted names are never auto-recovered.
+- `run` refuses to choose between duplicate profile names and never injects a value whose secret was deleted.
+- Browser sign-in can be cancelled and times out; going offline is no longer reported as an expired session.
+- The dashboard no longer gets stuck when a job is interrupted, a sign-in poll fails or the vault becomes inaccessible ("Use another account", "Account & vault" on the error page).
+
+### Removed
+- Local secret storage in the OS keychain (`keytar` is now optional and used only to read 2.x data during migration).
+- `cors` and `http-server` dependencies.
+
 ## [2.1.2] - 2026-09-19
 
 ### Fixed
@@ -117,4 +161,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Auto-lock after inactivity
 - Browser extension
 - Tray icon support
-- Custom port configuration
+- More secret providers (AWS Secrets Manager, GCP Secret Manager, HashiCorp Vault)
+- Optional Key Vault diagnostic logs (audit trail) and IP-restricted network access

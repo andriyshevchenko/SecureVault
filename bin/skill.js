@@ -14,7 +14,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // One-line summary agents use to decide when to load the skill.
 const DESCRIPTION =
-  'Run any command that needs secrets by injecting them from the OS keychain as environment variables via `securevault run --profile`. Use instead of reading .env files or handling raw secret values.';
+  'Run any command that needs secrets by injecting them from Azure Key Vault as environment variables via `securevault run --profile`. Use instead of reading .env files or handling raw secret values.';
 
 // All three agents use the same personal SKILL.md format: YAML frontmatter
 // (name + description) followed by the shared instructions body.

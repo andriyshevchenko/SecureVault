@@ -49,7 +49,7 @@ export function SecretDialog({
     if (initialData) {
       setFormData({
         title: initialData.title,
-        value: '', // never prefilled — secret values never leave the OS keychain
+        value: '', // never prefilled — secret values are never sent back to the browser
         category: initialData.category,
         notes: initialData.notes || '',
       })
@@ -96,6 +96,7 @@ export function SecretDialog({
                 }
                 placeholder="My Secret"
                 required
+                maxLength={200}
                 className="bg-muted/30 border-border/50"
               />
             </div>
@@ -134,7 +135,7 @@ export function SecretDialog({
               />
               {mode === 'edit' && (
                 <p className="text-xs text-muted-foreground">
-                  Leave blank to keep the current value. Secret values are stored in your OS keychain and are never displayed.
+                  Leave blank to keep the current value. Secret values are stored in your Azure Key Vault and are never displayed.
                 </p>
               )}
             </div>
@@ -147,6 +148,7 @@ export function SecretDialog({
                   setFormData({ ...formData, notes: e.target.value })
                 }
                 placeholder="Additional notes..."
+                maxLength={10000}
                 className="bg-muted/30 border-border/50 resize-none"
                 rows={3}
               />
