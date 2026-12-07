@@ -21,36 +21,32 @@ jobs:
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
-      with:
-        fetch-depth: 2
-        
-    - name: Check if version changed
+
+    - name: Check whether this version is already on npm
       id: version-check
       run: |
-        CURRENT_VERSION=$(node --input-type=module -e "import('./package.json', { with: { type: 'json' } }).then(m => console.log(m.default.version))")
-        if git rev-parse HEAD~1 >/dev/null 2>&1; then
-          git checkout HEAD~1 -- package.json
-          PREVIOUS_VERSION=$(node --input-type=module -e "import('./package.json', { with: { type: 'json' } }).then(m => console.log(m.default.version))")
-          git checkout HEAD -- package.json
-        else
-          echo "No previous commit found, treating previous version as 0.0.0"
-          PREVIOUS_VERSION="0.0.0"
-        fi
-        
-        if [ "$CURRENT_VERSION" != "$PREVIOUS_VERSION" ]; then
-          echo "Version changed from $PREVIOUS_VERSION to $CURRENT_VERSION"
-          echo "changed=true" >> $GITHUB_OUTPUT
-        else
-          echo "Version unchanged: $CURRENT_VERSION"
+        NAME=$(node -p "require('./package.json').name")
+        VERSION=$(node -p "require('./package.json').version")
+        # Compare with the registry (not the previous commit), so a version
+        # whose publish failed is published on the next run.
+        if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
+          echo "$NAME@$VERSION is already published"
           echo "changed=false" >> $GITHUB_OUTPUT
+        else
+          echo "$NAME@$VERSION is not on npm yet"
+          echo "changed=true" >> $GITHUB_OUTPUT
         fi
 
   publish:
     needs: check-version
-    if: needs.check-version.outputs.should-publish == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.check-version.outputs.should-publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # npm Trusted Publishing: GitHub issues a short-lived OIDC token per run,
+      # so no long-lived npm token is stored in the repository. Provenance
+      # attestations are generated automatically.
+      id-token: write
     
     steps:
     - name: Checkout code
@@ -61,6 +57,9 @@ jobs:
       with:
         node-version: '22'
         registry-url: 'https://registry.npmjs.org'
+
+    - name: Use an npm CLI that supports Trusted Publishing (>= 11.5.1)
+      run: npm install -g npm@^11.5.1 && npm --version
         
     - name: Install dependencies
       run: npm ci
@@ -84,5 +83,3 @@ jobs:
       
     - name: Publish to NPM
       run: npm publish --access public
-      env:
-        NODE_AUTH_TOKEN: ${{ secrets.NPM_ACCESS_TOKEN }}
