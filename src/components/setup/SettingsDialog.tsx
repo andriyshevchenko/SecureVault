@@ -75,9 +75,11 @@ export function SettingsDialog({ open, onOpenChange, status, onChanged }: Settin
             <Row label="Signed in as" value={auth.account?.username ?? 'Not signed in'} />
             <Row label="Sign-in method" value={{ browser: 'Browser', 'device-code': 'Device code', 'azure-cli': 'Azure CLI' }[auth.method]} />
             <p className="text-xs text-muted-foreground">
-              {auth.persistence.available
-                ? 'Your sign-in is kept by Microsoft’s token cache in the OS-protected credential store; how long it lasts is decided by your Azure (Entra ID) policies.'
-                : 'This computer has no OS-protected credential store available, so your sign-in lasts only while the dashboard is running.'}
+              {auth.method === 'azure-cli'
+                ? 'Signed in through Azure CLI, which keeps its own tokens. Sign out here only stops SecureVault from using that session.'
+                : auth.persistence.available
+                  ? 'Your sign-in is kept by Microsoft’s token cache in the OS-protected credential store; how long it lasts is decided by your Azure (Entra ID) policies. Sign out makes SecureVault forget the account on this computer; it does not sign you out of Azure elsewhere.'
+                  : 'This computer has no usable OS-protected credential store, so your sign-in lasts only while the dashboard is running.'}
             </p>
             <Button variant="outline" size="sm" onClick={signOut}>
               <SignOut className="mr-2" /> Sign out

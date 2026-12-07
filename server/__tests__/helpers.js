@@ -40,6 +40,9 @@ export function createFakeAuth({ signedIn = true } = {}) {
       auth.signedIn = false;
     },
     reset() {},
+    settings() {
+      return { method: 'browser', tenantId: 'organizations' };
+    },
     tokenCredential() {
       return {
         getToken: async () => {
@@ -50,11 +53,21 @@ export function createFakeAuth({ signedIn = true } = {}) {
     },
     async getAccessToken() {
       if (!auth.signedIn) throw authRequired();
-      return { token: 'x.e30.y', claims: { oid: 'oid-1' } };
+      return { token: 'x.e30.y', claims: { oid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' } };
     },
   };
   return auth;
 }
+
+export const TEST_TOKEN = 'test-session-token-0123456789abcdefghijklmnop';
+
+/** Lowercase UUID-style ids accepted by every provider. */
+export const ids = {
+  a: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  b: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  c: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  d: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+};
 
 /** A Runtime wired to an in-memory provider (configured) for HTTP tests. */
 export function createTestRuntime({ configured = true, signedIn = true } = {}) {
@@ -78,7 +91,10 @@ export function createFakeLegacy({ secrets = [], profiles = [], values = {}, key
     state,
     paths: () => ({ metadata: '/tmp/metadata.json', profiles: '/tmp/profiles.json' }),
     hasFiles: () => state.secrets.length > 0 || state.profiles.length > 0,
-    loadSecrets: () => state.secrets.map((s) => ({ ...s })),
+    loadSecrets: () => {
+      if (state.unreadable) throw Object.assign(new Error('metadata.json is damaged'), { code: 'LEGACY_UNREADABLE' });
+      return state.secrets.map((s) => ({ ...s }));
+    },
     loadProfiles: () => state.profiles.map((p) => ({ ...p, mappings: p.mappings.map((m) => ({ ...m })) })),
     async probeKeychain() {
       if (keychainBroken) throw new Error('keychain locked');
@@ -93,6 +109,7 @@ export function createFakeLegacy({ secrets = [], profiles = [], values = {}, key
       return true;
     },
     writeRemaining({ secrets: s, profiles: p }) {
+      if (state.failWrite) throw new Error('EPERM: cannot write metadata.json');
       state.secrets = s;
       state.profiles = p;
     },

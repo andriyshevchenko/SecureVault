@@ -11,9 +11,22 @@ const AUTH_ERROR_NAMES = new Set([
 
 const NETWORK_CODES = new Set(['ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH']);
 
+const NETWORK_TEXT = /network_error|endpoints_resolution_error|endpoints? cannot be resolved|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|getaddrinfo|fetch failed|socket hang up|network request failed/i;
+
+/** True for "could not reach Azure" failures — including ones MSAL wraps as auth errors. */
+export function isNetworkError(err) {
+  for (let e = err, depth = 0; e && depth < 4; e = e.cause, depth++) {
+    if (isAppError(e)) return e.code === ErrorCodes.PROVIDER_UNAVAILABLE;
+    if (NETWORK_CODES.has(e.code) || e.name === 'AbortError' && depth > 0) return true;
+    if (NETWORK_TEXT.test(`${e.errorCode ?? ''} ${e.message ?? ''}`)) return true;
+  }
+  return false;
+}
+
 export function isAuthError(err) {
   if (!err) return false;
   if (isAppError(err)) return err.code === ErrorCodes.AUTH_REQUIRED;
+  if (isNetworkError(err)) return false;
   if (AUTH_ERROR_NAMES.has(err.name)) return true;
   // MSAL surfaces expired/revoked refresh tokens as interaction_required etc.
   return /interaction_required|invalid_grant|login_required|consent_required|AADSTS50173|AADSTS700082/i.test(
@@ -22,8 +35,11 @@ export function isAuthError(err) {
 }
 
 export function isTokenCachePersistenceError(err) {
-  const text = `${err?.message ?? ''} ${err?.cause?.message ?? ''}`;
-  return /keyring|keychain|libsecret|DPAPI|persistence/i.test(text);
+  for (let e = err, depth = 0; e && depth < 4; e = e.cause, depth++) {
+    if (e.name === 'PersistenceError' || /^(PersistenceError|.*persistence.*)$/i.test(e.errorCode ?? '')) return true;
+    if (/system keyring|keychain|libsecret|DPAPI|Persistence (?:creation|verification)|Unable to (?:read from|write to) the/i.test(e.message ?? '')) return true;
+  }
+  return false;
 }
 
 /**
@@ -32,6 +48,16 @@ export function isTokenCachePersistenceError(err) {
  */
 export function mapAzureError(err, action) {
   if (isAppError(err)) return err;
+  if (isNetworkError(err)) {
+    return new AppError(ErrorCodes.PROVIDER_UNAVAILABLE, `Could not reach Azure while ${action}. Check your internet connection.`, 503);
+  }
+  if (isTokenCachePersistenceError(err)) {
+    return new AppError(
+      ErrorCodes.PROVIDER_UNAVAILABLE,
+      'The OS credential store (Keychain / keyring) could not be opened — it may be locked. Unlock it and try again.',
+      503
+    );
+  }
   if (isAuthError(err)) {
     return authRequired('Your Azure sign-in has expired or is missing. Sign in again from the SecureVault dashboard.');
   }
@@ -45,12 +71,8 @@ export function mapAzureError(err, action) {
         '(new role assignments can take a few minutes to apply).'
     );
   }
-  if (NETWORK_CODES.has(err?.code) || err?.name === 'AbortError' || /fetch failed|getaddrinfo|socket hang up/i.test(err?.message ?? '')) {
-    return new AppError(
-      ErrorCodes.PROVIDER_UNAVAILABLE,
-      `Could not reach Azure while ${action}. Check your internet connection.`,
-      503
-    );
+  if (err?.name === 'AbortError') {
+    return new AppError(ErrorCodes.PROVIDER_UNAVAILABLE, `The request to Azure was interrupted while ${action}. Try again.`, 503);
   }
   const code = typeof err?.code === 'string' && /^[A-Za-z]+$/.test(err.code) ? ` (${err.code})` : '';
   return new AppError(ErrorCodes.PROVIDER_ERROR, `Azure returned an error while ${action}${code}.`, 502);

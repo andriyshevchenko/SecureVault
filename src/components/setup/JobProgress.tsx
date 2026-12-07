@@ -14,6 +14,7 @@ export function JobProgress({ job }: { job: Job | null }) {
               {step.status === 'failed' && <XCircle className="text-red-400" size={18} weight="fill" />}
             </span>
             <span>
+              <span className="sr-only">{step.status === 'done' ? 'Done: ' : step.status === 'failed' ? 'Failed: ' : 'In progress: '}</span>
               <span className={step.status === 'running' ? 'text-foreground' : 'text-muted-foreground'}>{step.label}</span>
               {step.detail && <span className="block text-xs text-muted-foreground font-mono mt-0.5">{step.detail}</span>}
             </span>
@@ -21,7 +22,9 @@ export function JobProgress({ job }: { job: Job | null }) {
         ))}
       </ul>
       {job.status === 'failed' && job.error && (
-        <p className="text-sm text-red-400 border border-red-500/30 bg-red-500/10 rounded-md p-3">{job.error.message}</p>
+        <p role="alert" className="text-sm text-red-400 border border-red-500/30 bg-red-500/10 rounded-md p-3">
+          {job.error.message}
+        </p>
       )}
     </div>
   )

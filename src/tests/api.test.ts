@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { ApiClient, ApiError, isAuthError } from '../lib/api'
+import { ApiClient, ApiError, isAuthError, captureSessionToken } from '../lib/api'
 
 // Mock fetch
 global.fetch = vi.fn()
@@ -140,19 +140,26 @@ describe('ApiClient', () => {
     })
   })
 
-  describe('CSRF header', () => {
-    it('sends X-SecureVault-Request on writes but not on reads', async () => {
+  describe('session token', () => {
+    it('is taken from the URL fragment, removed from the address bar and sent on every request', async () => {
+      const token = 'T'.repeat(43)
+      const replace = vi.spyOn(window.history, 'replaceState')
+      expect(captureSessionToken({ hash: `#token=${token}`, pathname: '/', search: '' })).toBe(token)
+      expect(replace).toHaveBeenCalledWith(null, '', '/')
+
       const fetchMock = global.fetch as ReturnType<typeof vi.fn>
       fetchMock.mockResolvedValue({ ok: true, status: 204 })
-
       await ApiClient.deleteSecret('1')
-      const writeHeaders = fetchMock.mock.calls[0][1].headers as Headers
-      expect(writeHeaders.get('X-SecureVault-Request')).toBe('1')
-
       fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [] })
       await ApiClient.getSecrets()
-      const readHeaders = fetchMock.mock.calls[1][1].headers as Headers
-      expect(readHeaders.get('X-SecureVault-Request')).toBeNull()
+      for (const call of fetchMock.mock.calls) {
+        expect((call[1].headers as Headers).get('X-SecureVault-Token')).toBe(token)
+      }
+    })
+
+    it('ignores URLs without a token', () => {
+      expect(captureSessionToken({ hash: '', pathname: '/', search: '' })).toBeNull()
+      expect(captureSessionToken({ hash: '#token=short', pathname: '/', search: '' })).toBeNull()
     })
   })
 

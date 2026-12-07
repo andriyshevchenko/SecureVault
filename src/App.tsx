@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { Secret, SecretCategory, SecretFormData, Profile, ProfileFormData, AppStatus, Job, MigrationReport } from '@/lib/types'
-import { ApiClient, isAuthError, isNotConfigured } from '@/lib/api'
+import { ApiClient, ApiError, isAuthError, isNotConfigured, isInvalidSession } from '@/lib/api'
 import { Plus, Gear, CloudArrowUp, Vault } from '@phosphor-icons/react'
 import { SetupWizard, SetupStep } from '@/components/setup/SetupWizard'
 import { SettingsDialog } from '@/components/setup/SettingsDialog'
@@ -27,13 +27,13 @@ function App() {
   const [editingSecret, setEditingSecret] = useState<Secret | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [errorCode, setErrorCode] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<'secrets' | 'profiles'>('secrets')
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [isProfileDialogOpen, setIsProfileDialogOpen] = useState(false)
   const [editingProfile, setEditingProfile] = useState<Profile | null>(null)
   const [status, setStatus] = useState<AppStatus | null>(null)
-  const [statusError, setStatusError] = useState<string | null>(null)
-  const [migrationDeferred, setMigrationDeferred] = useState(false)
+  const [statusError, setStatusError] = useState<{ message: string; code?: string } | null>(null)
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [isMigrationOpen, setIsMigrationOpen] = useState(false)
 
@@ -43,7 +43,10 @@ function App() {
       setStatus(next)
       setStatusError(null)
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'Failed to reach SecureVault')
+      setStatusError({
+        message: err instanceof Error ? err.message : 'Failed to reach SecureVault',
+        code: err instanceof ApiError ? err.code : undefined,
+      })
     }
   }, [])
 
@@ -52,12 +55,14 @@ function App() {
   }, [refreshStatus])
 
   // While a sign-in is in progress, poll so the dashboard notices completion
-  // (and shows the device code as soon as Microsoft issues it).
+  // (and shows the device code as soon as Microsoft issues it). An interval
+  // keeps polling even if one request fails.
+  const signInPending = Boolean(status?.auth.pending)
   useEffect(() => {
-    if (!status?.auth.pending) return
-    const t = setTimeout(refreshStatus, 1500)
-    return () => clearTimeout(t)
-  }, [status, refreshStatus])
+    if (!signInPending) return
+    const t = setInterval(refreshStatus, 1500)
+    return () => clearInterval(t)
+  }, [signInPending, refreshStatus])
 
   const setupStep: SetupStep | null = !status
     ? null
@@ -65,7 +70,7 @@ function App() {
       ? 'signin'
       : !status.configured
         ? 'vault'
-        : status.migration.found && !migrationDeferred && !status.migration.lastRun
+        : status.migration.found && !status.migration.dismissed && !status.migration.lastRun
           ? 'migrate'
           : null
   const ready = Boolean(status && setupStep === null)
@@ -84,11 +89,12 @@ function App() {
         setProfiles(profileData)
       } catch (err) {
         if (cancelled) return
-        if (isAuthError(err) || isNotConfigured(err)) {
+        if (isAuthError(err) || isNotConfigured(err) || isInvalidSession(err)) {
           refreshStatus()
           return
         }
         setError(err instanceof Error ? err.message : 'Failed to load secrets')
+        setErrorCode(err instanceof ApiError ? (err.code ?? null) : null)
       } finally {
         if (!cancelled) setIsLoading(false)
       }
@@ -101,7 +107,7 @@ function App() {
 
   // Any write that fails because the Azure session ended sends the user back to sign-in.
   const handleApiError = (err: unknown, fallback: string) => {
-    if (isAuthError(err) || isNotConfigured(err)) {
+    if (isAuthError(err) || isNotConfigured(err) || isInvalidSession(err)) {
       toast.error(err instanceof Error ? err.message : fallback)
       refreshStatus()
       return
@@ -295,8 +301,9 @@ function App() {
           status={status}
           step={setupStep}
           onRefresh={refreshStatus}
-          onMigrationDone={() => {
-            setMigrationDeferred(true)
+          onMigrationDone={async () => {
+            // Remembers "later" (and leftovers after a run) until the local data changes.
+            await ApiClient.dismissMigration().catch(() => {})
             refreshStatus()
           }}
         />
@@ -309,33 +316,56 @@ function App() {
     return loadingScreen('Loading secrets from your vault...')
   }
 
-  const displayError = statusError ?? error
-  if (displayError) {
-    const error = displayError
+  if (statusError || error) {
+    const code = statusError?.code ?? errorCode
+    const title =
+      code === 'INVALID_SESSION'
+        ? 'This page is from an old session'
+        : statusError
+          ? 'SecureVault is not running'
+          : code === 'FORBIDDEN'
+            ? 'No access to your vault'
+            : 'Your vault could not be reached'
+    const hint =
+      code === 'INVALID_SESSION' ? (
+        <>Run <code className="bg-card px-2 py-1 rounded">securevault</code> again — it opens the dashboard in a fresh, signed tab.</>
+      ) : statusError ? (
+        <>Start it again with <code className="bg-card px-2 py-1 rounded">securevault</code>.</>
+      ) : code === 'FORBIDDEN' ? (
+        'Your account may have lost its role on the vault, or you signed in with a different account. Sign in with the right account, or disconnect and set up again.'
+      ) : (
+        'Check your internet connection and try again.'
+      )
     return (
       <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
-        <div className="text-center max-w-md">
-          <div 
-            className="text-red-500 text-4xl mb-4"
-            role="img"
-            aria-label="Warning: Connection error"
-          >
+        <div className="text-center max-w-md" role="alert">
+          <div className="text-6xl mb-4" aria-hidden="true">
             ⚠️
           </div>
-          <h2 className="text-xl font-bold mb-2">Connection Error</h2>
-          <p className="text-muted-foreground mb-4">{error}</p>
-          <p className="text-sm text-muted-foreground">
-            {statusError
-              ? <>SecureVault is not running. Start it again with <code className="bg-card px-2 py-1 rounded">securevault</code>.</>
-              : 'Your vault could not be reached. Check your internet connection and try again.'}
-          </p>
-          <Button 
-            onClick={() => window.location.reload()} 
-            className="mt-4"
-          >
-            Retry
-          </Button>
+          <h2 className="text-xl font-bold mb-2">{title}</h2>
+          {!statusError && <p className="text-muted-foreground mb-4">{error}</p>}
+          <p className="text-sm text-muted-foreground">{hint}</p>
+          <div className="mt-4 flex justify-center gap-2">
+            {code !== 'INVALID_SESSION' && <Button onClick={() => window.location.reload()}>Retry</Button>}
+            {status && !statusError && (
+              <Button variant="outline" onClick={() => setIsSettingsOpen(true)}>
+                <Gear className="mr-2" /> Account &amp; vault
+              </Button>
+            )}
+          </div>
         </div>
+        {status && (
+          <SettingsDialog
+            open={isSettingsOpen}
+            onOpenChange={setIsSettingsOpen}
+            status={status}
+            onChanged={() => {
+              setError(null)
+              setErrorCode(null)
+              refreshStatus()
+            }}
+          />
+        )}
       </div>
     )
   }
@@ -404,16 +434,29 @@ function App() {
         </header>
 
         <main className="max-w-6xl mx-auto px-6 py-8">
-          {status?.migration.found && (
+          {status?.migration.found && !status.migration.dismissed && (
             <div className="mb-6 flex flex-col sm:flex-row sm:items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3">
               <CloudArrowUp size={22} className="text-amber-300 shrink-0" />
               <p className="text-sm flex-1">
-                {status.migration.secrets} secret(s) and {status.migration.profiles} profile(s) are still stored on this computer from the previous
-                version. Move them to your vault so nothing sensitive stays local.
+                {status.migration.error
+                  ? status.migration.error
+                  : `${status.migration.secrets} secret(s) and ${status.migration.profiles} profile(s) are still stored on this computer from the previous version. Move them to your vault so nothing sensitive stays local.`}
               </p>
-              <Button size="sm" onClick={() => setIsMigrationOpen(true)} className="bg-accent text-accent-foreground hover:bg-accent/90">
-                Migrate
-              </Button>
+              <div className="flex gap-2">
+                <Button size="sm" onClick={() => setIsMigrationOpen(true)} className="bg-accent text-accent-foreground hover:bg-accent/90">
+                  Migrate
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={async () => {
+                    await ApiClient.dismissMigration().catch(() => {})
+                    refreshStatus()
+                  }}
+                >
+                  Hide
+                </Button>
+              </div>
             </div>
           )}
           {activeTab === 'secrets' ? (

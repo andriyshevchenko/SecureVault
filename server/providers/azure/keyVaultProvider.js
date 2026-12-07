@@ -10,11 +10,19 @@
 // Tags only carry a non-sensitive marker of the object kind.
 import { SecretClient } from '@azure/keyvault-secrets';
 import { mapAzureError } from './errors.js';
+import { conflict, validation } from '../../errors.js';
 
 const PREFIX = Object.freeze({ value: 'svv-', 'secret-meta': 'svm-', profile: 'svp-' });
 const DOC_CONTENT_TYPE = 'application/vnd.securevault+json';
 const MANAGED_TAG = { 'managed-by': 'securevault' };
 const READ_CONCURRENCY = 8;
+
+// Key Vault object names are case-insensitive; VaultService only allows
+// lowercase ids, and this guard keeps two ids from aliasing one object.
+function assertId(id) {
+  if (typeof id !== 'string' || !/^[a-z0-9-]{1,64}$/.test(id)) throw validation('Invalid object id');
+  return id;
+}
 
 function prefixFor(kind) {
   const p = PREFIX[kind];
@@ -34,8 +42,6 @@ async function mapLimit(items, limit, fn) {
   await Promise.all(workers);
   return results;
 }
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * @param {{ vaultUri: string, vaultName?: string, credential?: import('@azure/core-auth').TokenCredential, client?: object, details?: Record<string,string> }} options
@@ -64,29 +70,18 @@ export function createAzureKeyVaultProvider({ vaultUri, vaultName, credential, c
     }
   }
 
-  // Key Vault soft-delete keeps deleted names reserved. Writing to such a name
-  // (e.g. re-running a migration after deleting a secret) fails with 409; we
-  // recover the deleted object and then write the new version on top of it.
+  // Key Vault soft-delete keeps deleted names reserved for the retention
+  // period. We never recover such objects automatically — that could bring a
+  // deleted (possibly revoked) secret back to life. SecureVault always uses
+  // fresh random ids, so this only happens to API clients reusing an id.
   async function setRaw(name, value, options) {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await client.setSecret(name, value, options);
-        return;
-      } catch (err) {
-        const status = err?.statusCode ?? err?.status;
-        if (status !== 409 || attempt >= 3) throw err;
-        const message = String(err.message ?? '');
-        if (/being deleted/i.test(message)) {
-          await sleep(2000 * (attempt + 1));
-          continue;
-        }
-        if (/deleted/i.test(message)) {
-          const poller = await client.beginRecoverDeletedSecret(name);
-          await poller.pollUntilDone();
-          continue;
-        }
-        throw err;
+    try {
+      await client.setSecret(name, value, options);
+    } catch (err) {
+      if ((err?.statusCode ?? err?.status) === 409) {
+        throw conflict('This id belonged to a recently deleted item and is still reserved by Key Vault. Use a new id.');
       }
+      throw err;
     }
   }
 
@@ -144,27 +139,40 @@ export function createAzureKeyVaultProvider({ vaultUri, vaultName, credential, c
       });
     },
 
+    async getDocument(collection, id) {
+      const name = prefixFor(collection) + assertId(id);
+      return wrap('reading from Key Vault', async () => {
+        const raw = await getRaw(name);
+        if (raw === null) return null;
+        try {
+          return JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      });
+    },
+
     async putDocument(collection, id, data) {
-      const name = prefixFor(collection) + id;
+      const name = prefixFor(collection) + assertId(id);
       await wrap('writing to Key Vault', () =>
         setRaw(name, JSON.stringify(data), { contentType: DOC_CONTENT_TYPE, tags: { ...MANAGED_TAG, 'sv-kind': collection } })
       );
     },
 
     async deleteDocument(collection, id) {
-      await wrap('deleting from Key Vault', () => deleteRaw(prefixFor(collection) + id));
+      await wrap('deleting from Key Vault', () => deleteRaw(prefixFor(collection) + assertId(id)));
     },
 
     async setSecretValue(id, value) {
-      await wrap('writing to Key Vault', () => setRaw(PREFIX.value + id, value, { tags: { ...MANAGED_TAG, 'sv-kind': 'value' } }));
+      await wrap('writing to Key Vault', () => setRaw(PREFIX.value + assertId(id), value, { tags: { ...MANAGED_TAG, 'sv-kind': 'value' } }));
     },
 
     async getSecretValue(id) {
-      return wrap('reading from Key Vault', () => getRaw(PREFIX.value + id));
+      return wrap('reading from Key Vault', () => getRaw(PREFIX.value + assertId(id)));
     },
 
     async deleteSecretValue(id) {
-      await wrap('deleting from Key Vault', () => deleteRaw(PREFIX.value + id));
+      await wrap('deleting from Key Vault', () => deleteRaw(PREFIX.value + assertId(id)));
     },
   };
 }

@@ -16,9 +16,40 @@ import {
 // The dashboard is served by the API server itself, so the API is same-origin.
 const API_BASE_URL = '/api'
 
-// Required by the server on every state-changing request (CSRF protection:
-// browsers never send custom headers cross-origin without a CORS preflight).
-export const REQUEST_HEADER = 'X-SecureVault-Request'
+// Per-launch session token. `securevault` opens the dashboard with it in the
+// URL fragment (#token=…), which never reaches a server or a log. We keep it
+// in localStorage for this origin so new tabs work, and strip it from the URL.
+export const TOKEN_HEADER = 'X-SecureVault-Token'
+const TOKEN_KEY = 'securevault.sessionToken'
+
+export function captureSessionToken(loc: Pick<Location, 'hash' | 'pathname' | 'search'> = window.location): string | null {
+  const match = /(?:^#|&)token=([A-Za-z0-9_-]{32,})/.exec(loc.hash)
+  if (match) {
+    try {
+      localStorage.setItem(TOKEN_KEY, match[1])
+    } catch {
+      // storage unavailable: keep it in memory only
+    }
+    memoryToken = match[1]
+    try {
+      window.history.replaceState(null, '', loc.pathname + loc.search)
+    } catch {
+      // ignore
+    }
+    return match[1]
+  }
+  return null
+}
+
+let memoryToken: string | null = null
+function sessionToken(): string | null {
+  if (memoryToken) return memoryToken
+  try {
+    return localStorage.getItem(TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
 
 export class ApiError extends Error {
   constructor(
@@ -33,6 +64,7 @@ export class ApiError extends Error {
 
 export const isAuthError = (err: unknown) => err instanceof ApiError && err.code === 'AUTH_REQUIRED'
 export const isNotConfigured = (err: unknown) => err instanceof ApiError && err.code === 'NOT_CONFIGURED'
+export const isInvalidSession = (err: unknown) => err instanceof ApiError && err.code === 'INVALID_SESSION'
 
 export class ApiClient {
   private static async request<T>(endpoint: string, options?: RequestInit): Promise<T> {
@@ -44,10 +76,8 @@ export class ApiClient {
       headers.set('Content-Type', 'application/json')
     }
 
-    const method = (options?.method ?? 'GET').toUpperCase()
-    if (method !== 'GET' && method !== 'HEAD') {
-      headers.set(REQUEST_HEADER, '1')
-    }
+    const token = sessionToken()
+    if (token) headers.set(TOKEN_HEADER, token)
 
     const response = await fetch(`${API_BASE_URL}${endpoint}`, {
       ...options,
@@ -169,6 +199,10 @@ export class ApiClient {
       method: 'POST',
       body: JSON.stringify({ deleteLocal }),
     })
+  }
+
+  static async dismissMigration(): Promise<MigrationInfo> {
+    return this.request<MigrationInfo>('/migration/dismiss', { method: 'POST' })
   }
 
   static async getJob<T>(id: string): Promise<Job<T>> {

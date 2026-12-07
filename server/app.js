@@ -5,10 +5,11 @@
 //   * Host-header allow-list (localhost / 127.0.0.1 / ::1) defeats DNS
 //     rebinding: a malicious site cannot make the browser talk to us under
 //     its own hostname.
-//   * State-changing requests must carry `X-SecureVault-Request: 1`. Browsers
-//     only send custom headers cross-origin after a CORS preflight, which we
-//     never approve, so other web pages cannot forge writes (CSRF).
-//   * If an Origin header is present it must be our own origin.
+//   * Every API request (except /api/health) must carry the per-launch session
+//     token (server/session.js) in `X-SecureVault-Token`. Other local users and
+//     processes cannot read it, and browsers only send custom headers
+//     cross-origin after a CORS preflight, which we never approve (CSRF).
+//   * If an Origin header is present on a write it must be our own origin.
 //   * No CORS headers at all; strict CSP and anti-framing headers.
 //   * Raw secret values are never part of any response.
 import express from 'express';
@@ -17,10 +18,10 @@ import path from 'path';
 import { AppError, ErrorCodes, isAppError, validation, notFound } from './errors.js';
 import { inspectLegacy, migrateLegacy } from './migration.js';
 import { AUTH_METHODS } from './providers/azure/auth.js';
+import { TOKEN_HEADER, tokensEqual, sessionProof } from './session.js';
 
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-export const REQUEST_HEADER = 'x-securevault-request';
 
 function hostnameOf(hostHeader) {
   if (!hostHeader) return '';
@@ -31,7 +32,8 @@ function hostnameOf(hostHeader) {
   }
 }
 
-export function securityMiddleware({ allowedOrigins = [] } = {}) {
+export function securityMiddleware({ allowedOrigins = [], token } = {}) {
+  if (typeof token !== 'string' || token.length < 32) throw new TypeError('A session token is required');
   const extraOrigins = new Set(allowedOrigins);
   return (req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -49,8 +51,16 @@ export function securityMiddleware({ allowedOrigins = [] } = {}) {
       if (origin && origin !== `http://${req.headers.host}` && !extraOrigins.has(origin)) {
         return res.status(403).json({ error: 'Forbidden origin', code: ErrorCodes.FORBIDDEN });
       }
-      if (req.headers[REQUEST_HEADER] !== '1') {
-        return res.status(403).json({ error: `Missing ${REQUEST_HEADER} header`, code: ErrorCodes.FORBIDDEN });
+    }
+
+    const isApi = req.path === '/api' || req.path.startsWith('/api/');
+    const open = req.method === 'GET' && (req.path === '/api/health' || req.path === '/api/session');
+    if (isApi && !open) {
+      if (!tokensEqual(token, req.headers[TOKEN_HEADER])) {
+        return res.status(401).json({
+          error: 'This SecureVault page belongs to an old or different session. Run `securevault` to open it again.',
+          code: 'INVALID_SESSION',
+        });
       }
     }
     next();
@@ -60,8 +70,8 @@ export function securityMiddleware({ allowedOrigins = [] } = {}) {
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com",
+  "style-src 'self' 'unsafe-inline'", // inline style attributes used by Radix UI positioning
+  "font-src 'self' data:", // small bundled font subsets are inlined by Vite
   "img-src 'self' data:",
   "connect-src 'self'",
   "object-src 'none'",
@@ -76,11 +86,11 @@ const CSP = [
  *           setup: ReturnType<import('./azureSetup.js').createAzureSetup>,
  *           staticDir?: string, version?: string, allowedOrigins?: string[] }} deps
  */
-export function createApp({ runtime, jobs, legacy, setup, staticDir, version = 'dev', allowedOrigins = [] }) {
+export function createApp({ runtime, jobs, legacy, setup, staticDir, version = 'dev', allowedOrigins = [], token }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', false);
-  app.use(securityMiddleware({ allowedOrigins }));
+  app.use(securityMiddleware({ allowedOrigins, token }));
   app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
@@ -89,9 +99,25 @@ export function createApp({ runtime, jobs, legacy, setup, staticDir, version = '
 
   const body = (req) => (req.body && typeof req.body === 'object' ? req.body : {});
 
+  // "Later" is remembered until the amount of local data changes.
+  const migrationStatus = (config) => {
+    const info = inspectLegacy(legacy);
+    const d = config.migration?.dismissed;
+    const dismissed = Boolean(d && d.secrets === info.secrets && d.profiles === info.profiles && !info.error);
+    return { ...info, dismissed, lastRun: config.migration?.lastRun ?? null };
+  };
+
   // ------------------------------------------------------------------ health
   app.get('/api/health', (req, res) => {
     res.json({ status: 'ok', service: 'SecureVault Backend', version });
+  });
+
+  // Lets the CLI confirm that a running dashboard is really ours: only the
+  // holder of the session token can produce this proof.
+  app.get('/api/session', (req, res) => {
+    const nonce = String(req.query.nonce ?? '');
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(nonce)) throw validation('nonce required');
+    res.json({ proof: sessionProof(token, nonce), version });
   });
 
   // ------------------------------------------------------------------ status
@@ -113,12 +139,7 @@ export function createApp({ runtime, jobs, legacy, setup, staticDir, version = '
       };
     }
     const auth = await runtime.auth.status({ verify: true });
-    let migration;
-    try {
-      migration = { ...inspectLegacy(legacy), lastRun: config.migration ?? null };
-    } catch (err) {
-      migration = { found: false, secrets: 0, profiles: 0, error: err.message, lastRun: config.migration ?? null };
-    }
+    const migration = migrationStatus(config);
     res.json({ version, configured, provider, auth, migration, jobs: { provision: jobs.latest('provision'), migration: jobs.latest('migration') } });
   });
 
@@ -171,7 +192,16 @@ export function createApp({ runtime, jobs, legacy, setup, staticDir, version = '
 
   // -------------------------------------------------------------- migration
   app.get('/api/migration', (req, res) => {
-    res.json({ ...inspectLegacy(legacy), lastRun: runtime.config().migration ?? null });
+    res.json(migrationStatus(runtime.config()));
+  });
+
+  app.post('/api/migration/dismiss', (req, res) => {
+    const info = inspectLegacy(legacy);
+    runtime.configStore.update((c) => ({
+      ...c,
+      migration: { ...c.migration, dismissed: { secrets: info.secrets, profiles: info.profiles, at: Date.now() } },
+    }));
+    res.json(migrationStatus(runtime.config()));
   });
 
   app.post('/api/migration', (req, res) => {

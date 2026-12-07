@@ -4,7 +4,8 @@ import { ApiClient } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { ArrowSquareOut, CircleNotch, Copy, Globe, DeviceMobile, Terminal } from '@phosphor-icons/react'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { ArrowSquareOut, CircleNotch, Copy, Globe, DeviceMobile, Terminal, Warning } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 
 const METHODS: { id: AuthMethod; title: string; description: string; icon: typeof Globe }[] = [
@@ -15,7 +16,12 @@ const METHODS: { id: AuthMethod; title: string; description: string; icon: typeo
     description: 'Enter a short code on microsoft.com/devicelogin from any device. Useful over remote desktop or SSH.',
     icon: DeviceMobile,
   },
-  { id: 'azure-cli', title: 'Use Azure CLI', description: 'Reuse an existing `az login` session on this computer.', icon: Terminal },
+  {
+    id: 'azure-cli',
+    title: 'Use Azure CLI',
+    description: 'Reuse an existing `az login` session. Note: Azure CLI keeps its own tokens in its own files.',
+    icon: Terminal,
+  },
 ]
 
 interface SignInStepProps {
@@ -111,30 +117,37 @@ export function SignInStep({ auth, onChanged }: SignInStepProps) {
           Your Azure session for {auth.account?.username ?? 'this account'} has ended. Sign in again to continue.
         </p>
       )}
-      <div className="grid gap-3" role="radiogroup" aria-label="Sign-in method">
+      {!auth.persistence.available && method !== 'azure-cli' && (
+        <p className="text-sm text-amber-300 border border-amber-500/30 bg-amber-500/10 rounded-md p-3 flex gap-2">
+          <Warning size={18} className="shrink-0 mt-0.5" />
+          <span>
+            This computer has no usable OS credential store (Keychain / keyring), so this sign-in will last only while the dashboard is
+            open, and <code>securevault run</code> in other terminals won’t be able to use it. Unlock or install a keyring, or use Azure CLI.
+          </span>
+        </p>
+      )}
+      <RadioGroup value={method} onValueChange={(v) => setMethod(v as AuthMethod)} aria-label="Sign-in method" className="grid gap-3">
         {METHODS.map((m) => {
           const Icon = m.icon
           const selected = method === m.id
           return (
-            <button
+            <Label
               key={m.id}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              onClick={() => setMethod(m.id)}
-              className={`text-left flex gap-3 rounded-lg border p-4 transition-colors ${
+              htmlFor={`method-${m.id}`}
+              className={`cursor-pointer items-start flex gap-3 rounded-lg border p-4 transition-colors font-normal focus-within:ring-2 focus-within:ring-accent ${
                 selected ? 'border-accent bg-accent/10' : 'border-border/50 bg-card/40 hover:border-accent/40'
               }`}
             >
-              <Icon size={22} className={selected ? 'text-accent' : 'text-muted-foreground'} />
+              <RadioGroupItem id={`method-${m.id}`} value={m.id} className="sr-only" />
+              <Icon size={22} className={selected ? 'text-accent' : 'text-muted-foreground'} aria-hidden="true" />
               <span>
                 <span className="block font-medium">{m.title}</span>
                 <span className="block text-sm text-muted-foreground">{m.description}</span>
               </span>
-            </button>
+            </Label>
           )
         })}
-      </div>
+      </RadioGroup>
 
       {showAdvanced ? (
         <div className="space-y-2">
@@ -155,7 +168,11 @@ export function SignInStep({ auth, onChanged }: SignInStepProps) {
         </div>
       )}
 
-      {auth.lastError && <p className="text-sm text-red-400 border border-red-500/30 bg-red-500/10 rounded-md p-3">{auth.lastError}</p>}
+      {auth.lastError && (
+        <p role="alert" className="text-sm text-red-400 border border-red-500/30 bg-red-500/10 rounded-md p-3">
+          {auth.lastError}
+        </p>
+      )}
 
       <Button onClick={start} disabled={starting} className="bg-accent text-accent-foreground hover:bg-accent/90 shadow-lg shadow-accent/20">
         {starting && <CircleNotch className="mr-2 animate-spin" />}

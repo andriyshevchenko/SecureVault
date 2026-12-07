@@ -2,9 +2,9 @@
 
 SecureVault stores secrets (API keys, tokens, database passwords, cloud
 credentials) in the user's Azure Key Vault — not in `.env` files and not on the
-local disk. Raw secret values are never exposed over its API and never printed.
-A secret leaves the vault only when SecureVault injects it as an environment
-variable into a command at run time.
+local disk. SecureVault never returns raw secret values over its API and never
+prints them. A secret leaves the vault only when SecureVault injects it as an
+environment variable into a command at run time.
 
 ## When to use this
 
@@ -39,12 +39,13 @@ securevault run --profile aws -- terraform apply
 
 ## Important
 
-- You cannot read raw secret values, and you do not need to. Use profiles to
-  inject them into commands.
+- You do not need raw secret values. Use profiles to inject them into
+  commands, and never print, log or echo the injected environment.
 - If a required profile or secret does not exist, tell the user to create it in
   the SecureVault dashboard (run `securevault` with no arguments) — do not fall
   back to a `.env` file.
 - If `securevault run` or `securevault health` reports that setup or sign-in is
   needed, ask the user to run `securevault` and complete it in the dashboard.
-  Never run a command with missing credentials, and never try to sign in on the
-  user's behalf.
+  Never run a command with missing credentials (do not add `--allow-missing`
+  unless the user asks), and never sign in, create profiles or call the
+  SecureVault REST API on the user's behalf unless they ask you to.

@@ -1,21 +1,22 @@
 import request from 'supertest';
 import { createApp } from '../app.js';
 import { JobRunner } from '../jobs.js';
-import { createTestRuntime, createFakeLegacy } from './helpers.js';
+import { createTestRuntime, createFakeLegacy, TEST_TOKEN, ids } from './helpers.js';
+import { sessionProof } from '../session.js';
 
-const ID = '11111111-1111-4111-8111-111111111111';
-const W = { 'X-SecureVault-Request': '1' };
+const ID = ids.a;
+const W = { 'X-SecureVault-Token': TEST_TOKEN };
 
 function build({ configured = true, signedIn = true, legacy = createFakeLegacy(), setup = {} } = {}) {
   const ctx = createTestRuntime({ configured, signedIn });
   const jobs = new JobRunner();
-  const app = createApp({ runtime: ctx.runtime, jobs, legacy, setup, version: 'test' });
+  const app = createApp({ runtime: ctx.runtime, jobs, legacy, setup, version: 'test', token: TEST_TOKEN });
   return { ...ctx, app, jobs, legacy };
 }
 
 async function waitForJob(app, id) {
   for (let i = 0; i < 100; i++) {
-    const res = await request(app).get(`/api/jobs/${id}`);
+    const res = await request(app).get(`/api/jobs/${id}`).set(W);
     if (res.body.status !== 'running') return res.body;
     await new Promise((r) => setTimeout(r, 10));
   }
@@ -26,14 +27,38 @@ describe('HTTP API', () => {
   describe('request hardening', () => {
     it('rejects foreign Host headers (DNS rebinding)', async () => {
       const { app } = build();
-      const res = await request(app).get('/api/secrets').set('Host', 'evil.example:5000');
+      const res = await request(app).get('/api/secrets').set(W).set('Host', 'evil.example:5000');
       expect(res.status).toBe(403);
     });
 
-    it('requires the X-SecureVault-Request header on writes (CSRF)', async () => {
+    it('requires the session token on every API call, reads included (other local users/processes)', async () => {
+      const { app, provider } = build();
+      for (const [method, url] of [
+        ['get', '/api/secrets'],
+        ['get', '/api/status'],
+        ['get', '/api/azure/subscriptions'],
+        ['post', '/api/profiles'],
+        ['post', '/api/auth/login'],
+        ['post', '/api/setup/provision'],
+      ]) {
+        const noToken = await request(app)[method](url).send({});
+        expect(noToken.status).toBe(401);
+        expect(noToken.body.code).toBe('INVALID_SESSION');
+        const wrong = await request(app)[method](url).set('X-SecureVault-Token', TEST_TOKEN.slice(0, -1) + 'x').send({});
+        expect(wrong.status).toBe(401);
+      }
+      // e.g. planting NODE_OPTIONS in a profile is impossible without the token
+      expect(provider._docs.get('profile').size).toBe(0);
+    });
+
+    it('keeps /api/health open and proves the session without revealing the token', async () => {
       const { app } = build();
-      const res = await request(app).post('/api/secrets').send({ id: ID, title: 't', value: 'v', category: 'note' });
-      expect(res.status).toBe(403);
+      expect((await request(app).get('/api/health')).status).toBe(200);
+      const nonce = 'abcdefghijklmnop1234';
+      const res = await request(app).get(`/api/session?nonce=${nonce}`);
+      expect(res.body.proof).toBe(sessionProof(TEST_TOKEN, nonce));
+      expect(JSON.stringify(res.body)).not.toContain(TEST_TOKEN);
+      expect((await request(app).get('/api/session')).status).toBe(400);
     });
 
     it('rejects writes from a foreign Origin', async () => {
@@ -44,10 +69,28 @@ describe('HTTP API', () => {
 
     it('sets security headers and no CORS headers', async () => {
       const { app } = build();
-      const res = await request(app).get('/api/health').set('Origin', 'https://evil.example');
+      const res = await request(app).get('/api/health').set(W).set('Origin', 'https://evil.example');
       expect(res.headers['x-frame-options']).toBe('DENY');
       expect(res.headers['cache-control']).toBe('no-store');
       expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+
+    it('serves the dashboard with a CSP that allows only its own (bundled) resources', async () => {
+      const fs = await import('fs');
+      const path = await import('path');
+      const os = await import('os');
+      const staticDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sv-static-'));
+      fs.writeFileSync(path.join(staticDir, 'index.html'), '<!doctype html><title>x</title>');
+      const ctx = createTestRuntime();
+      const app = createApp({ runtime: ctx.runtime, jobs: new JobRunner(), legacy: createFakeLegacy(), setup: {}, staticDir, token: TEST_TOKEN });
+      const res = await request(app).get('/some/deep/link');
+      expect(res.status).toBe(200);
+      const csp = res.headers['content-security-policy'];
+      expect(csp).toContain("default-src 'self'");
+      expect(csp).toContain("script-src 'self'");
+      expect(csp).toContain("font-src 'self' data:");
+      expect(csp).toContain("frame-ancestors 'none'");
+      expect(csp).not.toMatch(/https?:\/\//); // no third-party hosts (fonts are bundled)
     });
 
     it('returns 400 for malformed JSON', async () => {
@@ -69,7 +112,7 @@ describe('HTTP API', () => {
       expect(JSON.stringify(created.body)).not.toContain('verysecret');
       expect(provider._values.get(ID)).toBe('sk-verysecretvalue');
 
-      const list = await request(app).get('/api/secrets');
+      const list = await request(app).get('/api/secrets').set(W);
       expect(list.body).toHaveLength(1);
       expect(JSON.stringify(list.body)).not.toContain('verysecret');
 
@@ -88,8 +131,8 @@ describe('HTTP API', () => {
     });
 
     it('reports NOT_CONFIGURED before setup and AUTH_REQUIRED when signed out', async () => {
-      expect((await request(build({ configured: false }).app).get('/api/secrets')).body.code).toBe('NOT_CONFIGURED');
-      const res = await request(build({ signedIn: false }).app).get('/api/secrets');
+      expect((await request(build({ configured: false }).app).get('/api/secrets').set(W)).body.code).toBe('NOT_CONFIGURED');
+      const res = await request(build({ signedIn: false }).app).get('/api/secrets').set(W);
       expect(res.status).toBe(200); // the in-memory provider does not need a token
     });
   });
@@ -99,7 +142,7 @@ describe('HTTP API', () => {
       const { app } = build();
       const res = await request(app).post('/api/profiles').set(W).send({ id: ID, name: 'dev', mappings: [{ envVar: 'A', secretId: ID }] });
       expect(res.status).toBe(201);
-      expect((await request(app).get('/api/profiles')).body[0].name).toBe('dev');
+      expect((await request(app).get('/api/profiles').set(W)).body[0].name).toBe('dev');
       expect((await request(app).post('/api/profiles').set(W).send({ id: ID, name: 'dev', mappings: [] })).status).toBe(409);
     });
   });
@@ -107,13 +150,13 @@ describe('HTTP API', () => {
   describe('status, auth and setup', () => {
     it('summarises configuration, sign-in and pending migration', async () => {
       const legacy = createFakeLegacy({ secrets: [{ id: ID, title: 'old', category: 'note' }], values: { [ID]: 'v' } });
-      const res = await request(build({ legacy }).app).get('/api/status');
+      const res = await request(build({ legacy }).app).get('/api/status').set(W);
       expect(res.body).toEqual(
         expect.objectContaining({
           configured: true,
           provider: expect.objectContaining({ vaultName: 'test-vault' }),
           auth: expect.objectContaining({ signedIn: true }),
-          migration: expect.objectContaining({ found: true, secrets: 1, profiles: 0 }),
+          migration: expect.objectContaining({ found: true, secrets: 1, profiles: 0, dismissed: false }),
         })
       );
     });
@@ -159,16 +202,28 @@ describe('HTTP API', () => {
         values: { [ID]: 'legacy-secret-value' },
       });
       const { app, provider, runtime } = build({ legacy });
+      const valuesBefore = provider._values.size;
       const started = await request(app).post('/api/migration').set(W).send({ deleteLocal: true });
       expect(started.status).toBe(202);
       const job = await waitForJob(app, started.body.id);
       expect(job.status).toBe('succeeded');
       expect(job.result.secrets.migrated).toBe(1);
       expect(job.result.profiles.migrated).toBe(1);
-      expect(provider._values.get(ID)).toBe('legacy-secret-value');
+      expect(provider._values.size).toBe(valuesBefore + 1);
+      expect([...provider._values.values()]).toContain('legacy-secret-value');
       expect(legacy.state.deleted).toEqual([ID]);
       expect(legacy.state.secrets).toEqual([]);
-      expect(runtime.config().migration).toEqual(expect.objectContaining({ secrets: 1, profiles: 1, localDeleted: true }));
+      expect(runtime.config().migration.lastRun).toEqual(expect.objectContaining({ secrets: 1, profiles: 1, localDeleted: true }));
+    });
+
+    it('"Later" is remembered until the local data changes', async () => {
+      const legacy = createFakeLegacy({ secrets: [{ id: ID, title: 'old', category: 'note' }], values: { [ID]: 'v' } });
+      const { app } = build({ legacy });
+      const dismissed = await request(app).post('/api/migration/dismiss').set(W);
+      expect(dismissed.body).toEqual(expect.objectContaining({ found: true, dismissed: true }));
+      expect((await request(app).get('/api/status').set(W)).body.migration.dismissed).toBe(true);
+      legacy.state.secrets.push({ id: ids.b, title: 'new local secret', category: 'note' });
+      expect((await request(app).get('/api/status').set(W)).body.migration.dismissed).toBe(false);
     });
 
     it('refuses to migrate before a vault is configured', async () => {

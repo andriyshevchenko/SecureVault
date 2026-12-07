@@ -13,7 +13,9 @@
 //                      ('secret-meta' or 'profile').
 //
 // Implementations must:
-//   * return `null` from getSecretValue for a missing value;
+//   * return `null` from getSecretValue / getDocument for a missing object;
+//   * never resurrect a deleted object: writing to a name that is still
+//     reserved by a deleted object must fail with AppError code CONFLICT;
 //   * make delete* idempotent (deleting a missing object is not an error);
 //   * throw AppError (server/errors.js) with code AUTH_REQUIRED, FORBIDDEN,
 //     PROVIDER_UNAVAILABLE or PROVIDER_ERROR for infrastructure failures, and
@@ -31,6 +33,7 @@
  * @property {() => ProviderDescription} describe
  * @property {() => Promise<void>} check  throws if the provider is not usable
  * @property {(collection: Collection) => Promise<Array<{ id: string, data: object }>>} listDocuments
+ * @property {(collection: Collection, id: string) => Promise<object | null>} getDocument  fresh read of one document
  * @property {(collection: Collection, id: string, data: object) => Promise<void>} putDocument
  * @property {(collection: Collection, id: string) => Promise<void>} deleteDocument
  * @property {(id: string, value: string) => Promise<void>} setSecretValue
@@ -44,6 +47,7 @@ const REQUIRED_METHODS = [
   'describe',
   'check',
   'listDocuments',
+  'getDocument',
   'putDocument',
   'deleteDocument',
   'setSecretValue',

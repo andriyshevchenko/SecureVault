@@ -77,14 +77,15 @@ export class Runtime {
   /** Forgets the vault locally. Nothing in Azure is deleted. */
   disconnect() {
     this.configStore.update((c) => {
-      const { provider: _removed, ...rest } = c;
+      const rest = { ...c };
+      delete rest.provider;
       return rest;
     });
     this.service = null;
   }
 
   recordMigration(summary) {
-    this.configStore.update((c) => ({ ...c, migration: { ...summary, completedAt: Date.now() } }));
+    this.configStore.update((c) => ({ ...c, migration: { ...c.migration, lastRun: { ...summary, completedAt: Date.now() } } }));
   }
 }
 

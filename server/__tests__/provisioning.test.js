@@ -1,5 +1,5 @@
 import { ArmClient } from '../providers/azure/arm.js';
-import { listSubscriptions, provisionVault, waitUntilAccessible, ROLES } from '../providers/azure/provisioning.js';
+import { listSubscriptions, provisionVault, waitUntilAccessible, actionMatches, ROLES, OWNER_TAG } from '../providers/azure/provisioning.js';
 import { forbidden } from '../errors.js';
 
 const SUB = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -14,8 +14,19 @@ const json = (status, body, headers = {}) => ({
 });
 
 /** A scripted fake of the ARM endpoints used during provisioning. */
-function createFakeArm({ existingVault = null, roleAssignments = [], roleAssignmentStatus = 201, providerRegistered = true } = {}) {
-  const state = { requests: [], vault: existingVault, registered: providerRegistered, roleAssignments: [...roleAssignments], rgCreated: false };
+const OWNER = { actions: ['*'], notActions: [] };
+const CONTRIBUTOR = { actions: ['*'], notActions: ['Microsoft.Authorization/*/Write', 'Microsoft.Authorization/*/Delete'] };
+
+function createFakeArm({
+  existingVault = null,
+  otherUsersVault = null,
+  roleAssignments = [],
+  roleAssignmentStatus = 201,
+  providerRegistered = true,
+  permissions = [OWNER],
+  rgExists = false,
+} = {}) {
+  const state = { requests: [], vault: existingVault, registered: providerRegistered, roleAssignments: [...roleAssignments], rgCreated: false, rgExists };
   const fetchImpl = async (url, init) => {
     const u = new URL(url);
     const method = init.method;
@@ -31,11 +42,20 @@ function createFakeArm({ existingVault = null, roleAssignments = [], roleAssignm
       return json(200, {});
     }
     if (p === `/subscriptions/${SUB}/resources`) {
-      return json(200, { value: state.vault ? [{ id: state.vault.id, type: 'Microsoft.KeyVault/vaults' }] : [] });
+      const all = [state.vault, otherUsersVault].filter(Boolean).map((v) => ({ id: v.id, type: 'Microsoft.KeyVault/vaults', tags: v.tags }));
+      const m = /tagName eq '([^']+)' and tagValue eq '([^']+)'/.exec(u.searchParams.get('$filter') ?? '');
+      return json(200, { value: all.filter((r) => !m || r.tags?.[m[1]] === m[2]) });
     }
-    if (p === `/subscriptions/${SUB}/resourcegroups/securevault-rg` && method === 'PUT') {
-      state.rgCreated = true;
-      return json(201, { id: p });
+    if (p === `/subscriptions/${SUB}/providers/Microsoft.Authorization/permissions`) {
+      return json(200, { value: permissions });
+    }
+    if (p === `/subscriptions/${SUB}/resourcegroups/securevault-rg`) {
+      if (method === 'GET') return state.rgExists ? json(200, { id: p, tags: { costCenter: '42' } }) : json(404, { error: { code: 'ResourceGroupNotFound' } });
+      if (method === 'PUT') {
+        state.rgCreated = true;
+        state.rgExists = true;
+        return json(201, { id: p });
+      }
     }
     if (p.endsWith('/checkNameAvailability')) return json(200, { nameAvailable: true });
     if (p.includes('/providers/Microsoft.KeyVault/vaults/') && !p.includes('roleAssignments')) {
@@ -44,6 +64,7 @@ function createFakeArm({ existingVault = null, roleAssignments = [], roleAssignm
         state.vault = {
           id: p,
           name,
+          tags: body.tags,
           location: body.location,
           properties: { ...body.properties, vaultUri: `https://${name}.vault.azure.net/`, provisioningState: 'Succeeded' },
         };
@@ -66,6 +87,13 @@ function createFakeArm({ existingVault = null, roleAssignments = [], roleAssignm
 }
 
 const principal = { id: OID, type: 'User' };
+const ownVault = (props = {}) => ({
+  id: `/subscriptions/${SUB}/resourceGroups/my-rg/providers/Microsoft.KeyVault/vaults/securevault-0011223344`,
+  name: 'securevault-0011223344',
+  location: 'northeurope',
+  tags: { 'managed-by': 'securevault', [OWNER_TAG]: OID },
+  properties: { vaultUri: 'https://securevault-0011223344.vault.azure.net/', enableRbacAuthorization: true, ...props },
+});
 const base = { subscriptionId: SUB, tenantId: TENANT, location: 'westeurope', principal, waitForDataPlane: async () => {}, sleep: async () => {} };
 
 describe('Azure provisioning', () => {
@@ -97,18 +125,13 @@ describe('Azure provisioning', () => {
     expect(assignment.path.startsWith(state.vault.id)).toBe(true); // scoped to the vault only
     expect(assignment.body.properties.roleDefinitionId.endsWith(ROLES.secretsOfficer)).toBe(true);
     expect(assignment.body.properties.principalId).toBe(OID);
-    expect(steps).toEqual(['provider', 'discover', 'resource-group', 'vault', 'role', 'access']);
+    expect(state.vault.tags).toEqual({ 'managed-by': 'securevault', [OWNER_TAG]: OID });
+    expect(steps).toEqual(['provider', 'discover', 'permissions', 'resource-group', 'vault', 'role', 'access']);
   });
 
-  it('reuses an existing SecureVault vault (second computer) without creating anything', async () => {
-    const existingVault = {
-      id: `/subscriptions/${SUB}/resourceGroups/my-rg/providers/Microsoft.KeyVault/vaults/securevault-0011223344`,
-      name: 'securevault-0011223344',
-      location: 'northeurope',
-      properties: { vaultUri: 'https://securevault-0011223344.vault.azure.net/' },
-    };
+  it('reuses YOUR existing vault (second computer) without creating anything', async () => {
     const { arm, state } = createFakeArm({
-      existingVault,
+      existingVault: ownVault(),
       roleAssignments: [{ properties: { roleDefinitionId: `/x/roleDefinitions/${ROLES.secretsOfficer}` } }],
     });
     const result = await provisionVault(arm, base);
@@ -117,9 +140,54 @@ describe('Azure provisioning', () => {
     expect(state.requests.some((r) => r.method === 'PUT')).toBe(false);
   });
 
-  it('explains missing permission to create the role assignment', async () => {
+  it("never joins someone else's SecureVault vault in a shared subscription", async () => {
+    const theirs = { ...ownVault(), tags: { 'managed-by': 'securevault', [OWNER_TAG]: 'ffffffff-ffff-4fff-8fff-ffffffffffff' } };
+    const { arm, state } = createFakeArm({ otherUsersVault: theirs });
+    const result = await provisionVault(arm, base);
+    expect(result.reused).toBe(false);
+    expect(result.vaultName).not.toBe(theirs.name);
+    expect(state.requests.some((r) => r.path.startsWith(theirs.id))).toBe(false);
+  });
+
+  it('refuses to reuse a vault that is not set up for RBAC or blocks network access', async () => {
+    for (const props of [{ enableRbacAuthorization: false }, { publicNetworkAccess: 'Disabled' }]) {
+      const { arm } = createFakeArm({ existingVault: ownVault(props) });
+      await expect(provisionVault(arm, base)).rejects.toMatchObject({ code: 'VALIDATION' });
+    }
+  });
+
+  it('checks permissions BEFORE creating anything (a Contributor cannot grant the role)', async () => {
+    const { arm, state } = createFakeArm({ permissions: [CONTRIBUTOR] });
+    await expect(provisionVault(arm, base)).rejects.toMatchObject({ code: 'FORBIDDEN', message: expect.stringContaining('Nothing was created') });
+    expect(state.requests.filter((r) => r.method === 'PUT')).toEqual([]);
+    expect(state.vault).toBeNull();
+  });
+
+  it('a Contributor can still reuse their vault when the role is already assigned', async () => {
+    const { arm } = createFakeArm({
+      permissions: [CONTRIBUTOR],
+      existingVault: ownVault(),
+      roleAssignments: [{ properties: { roleDefinitionId: `/x/roleDefinitions/${ROLES.secretsOfficer}` } }],
+    });
+    await expect(provisionVault(arm, base)).resolves.toMatchObject({ reused: true });
+  });
+
+  it('uses an existing resource group as-is instead of overwriting its tags', async () => {
+    const { arm, state } = createFakeArm({ rgExists: true });
+    await provisionVault(arm, base);
+    expect(state.requests.some((r) => r.method === 'PUT' && r.path.endsWith('/resourcegroups/securevault-rg'))).toBe(false);
+    expect(state.vault).not.toBeNull();
+  });
+
+  it('matches Azure RBAC action wildcards', () => {
+    expect(actionMatches('*', 'Microsoft.Authorization/roleAssignments/write')).toBe(true);
+    expect(actionMatches('Microsoft.Authorization/*/Write', 'Microsoft.Authorization/roleAssignments/write')).toBe(true);
+    expect(actionMatches('Microsoft.KeyVault/*', 'Microsoft.Authorization/roleAssignments/write')).toBe(false);
+  });
+
+  it('explains a role assignment refused by Azure despite the permission check', async () => {
     const { arm } = createFakeArm({ roleAssignmentStatus: 403 });
-    await expect(provisionVault(arm, base)).rejects.toMatchObject({ code: 'FORBIDDEN', message: expect.stringContaining('Owner') });
+    await expect(provisionVault(arm, base)).rejects.toMatchObject({ code: 'FORBIDDEN', message: expect.stringContaining('Role Based Access Control Administrator') });
   });
 
   it('validates inputs before calling Azure', async () => {

@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
-import { ApiClient, isAuthError } from '@/lib/api'
+import { ApiClient, ApiError, isAuthError } from '@/lib/api'
 import { Job, MigrationInfo, MigrationReport } from '@/lib/types'
 import { useJob } from '@/lib/useJob'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
-import { CircleNotch, CloudArrowUp } from '@phosphor-icons/react'
+import { CircleNotch, CloudArrowUp, Warning } from '@phosphor-icons/react'
 import { JobProgress } from './JobProgress'
 
 interface MigrationPanelProps {
@@ -34,6 +34,10 @@ export function MigrationPanel({ info, initialJob, onFinished, onSkip, onAuthReq
       setJob(await ApiClient.startMigration(deleteLocal))
     } catch (err) {
       if (isAuthError(err)) return onAuthRequired()
+      if (err instanceof ApiError && err.code === 'BUSY') {
+        const status = await ApiClient.getStatus().catch(() => null)
+        if (status?.jobs.migration?.status === 'running') return setJob(status.jobs.migration as Job<MigrationReport>)
+      }
       setError(err instanceof Error ? err.message : 'Could not start migration')
     } finally {
       setStarting(false)
@@ -62,6 +66,9 @@ export function MigrationPanel({ info, initialJob, onFinished, onSkip, onAuthReq
               Profile “{x.from}” already existed with different contents, so it was imported as “{x.to}”.
             </p>
           ))}
+          {r.secrets.duplicates > 0 && (
+            <p className="text-muted-foreground">{r.secrets.duplicates} duplicate local entr{r.secrets.duplicates === 1 ? 'y was' : 'ies were'} merged.</p>
+          )}
           {r.localDeleted && r.localRemaining.secrets + r.localRemaining.profiles === 0 && (
             <p className="text-emerald-400">Nothing sensitive is left on this computer.</p>
           )}
@@ -86,8 +93,14 @@ export function MigrationPanel({ info, initialJob, onFinished, onSkip, onAuthReq
   return (
     <div className="space-y-5">
       {job?.status === 'failed' && <JobProgress job={job} />}
+      {info.error && (
+        <p role="alert" className="text-sm text-amber-300 border border-amber-500/30 bg-amber-500/10 rounded-md p-3 flex gap-2">
+          <Warning size={18} className="shrink-0 mt-0.5" />
+          <span>{info.error}</span>
+        </p>
+      )}
       <div className="flex gap-3 items-start">
-        <CloudArrowUp size={28} className="text-accent shrink-0" />
+        <CloudArrowUp size={28} className="text-accent shrink-0" aria-hidden="true" />
         <p className="text-sm">
           This computer still holds <strong>{info.secrets}</strong> secret{info.secrets === 1 ? '' : 's'} and <strong>{info.profiles}</strong> profile
           {info.profiles === 1 ? '' : 's'} from the previous version of SecureVault (OS keychain + local files). Move them to your vault — each value is
@@ -102,7 +115,7 @@ export function MigrationPanel({ info, initialJob, onFinished, onSkip, onAuthReq
       </div>
       {error && <p className="text-sm text-red-400 border border-red-500/30 bg-red-500/10 rounded-md p-3">{error}</p>}
       <div className="flex gap-3">
-        <Button onClick={start} disabled={starting} className="bg-accent text-accent-foreground hover:bg-accent/90 shadow-lg shadow-accent/20">
+        <Button onClick={start} disabled={starting || Boolean(info.error)} className="bg-accent text-accent-foreground hover:bg-accent/90 shadow-lg shadow-accent/20">
           {starting && <CircleNotch className="mr-2 animate-spin" />}
           {job?.status === 'failed' ? 'Try again' : 'Migrate now'}
         </Button>

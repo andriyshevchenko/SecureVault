@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ApiClient, isAuthError } from '@/lib/api'
+import { ApiClient, ApiError, isAuthError } from '@/lib/api'
 import { AzureLocation, Job, ProvisionResult, SubscriptionList } from '@/lib/types'
 import { useJob } from '@/lib/useJob'
 import { Button } from '@/components/ui/button'
@@ -100,6 +100,11 @@ export function VaultStep({ initialJob, onDone, onAuthRequired }: VaultStepProps
       setJob(started)
     } catch (err) {
       if (isAuthError(err)) return onAuthRequired()
+      if (err instanceof ApiError && err.code === 'BUSY') {
+        // Already running (e.g. started in another tab): follow that job.
+        const status = await ApiClient.getStatus().catch(() => null)
+        if (status?.jobs.provision?.status === 'running') return setJob(status.jobs.provision as Job<ProvisionResult>)
+      }
       setSubmitError(err instanceof Error ? err.message : 'Could not start setup')
     } finally {
       setSubmitting(false)
@@ -126,7 +131,7 @@ export function VaultStep({ initialJob, onDone, onAuthRequired }: VaultStepProps
 
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <Label>Azure subscription</Label>
+          <Label htmlFor="subscription">Azure subscription</Label>
           <Button variant="ghost" size="sm" onClick={loadSubscriptions} disabled={loadingSubs}>
             <ArrowsClockwise className={loadingSubs ? 'animate-spin' : ''} />
             <span className="sr-only">Refresh subscriptions</span>
@@ -149,7 +154,7 @@ export function VaultStep({ initialJob, onDone, onAuthRequired }: VaultStepProps
           </div>
         ) : (
           <Select value={subscriptionId} onValueChange={setSubscriptionId}>
-            <SelectTrigger className="w-full">
+            <SelectTrigger id="subscription" className="w-full">
               <SelectValue placeholder="Choose a subscription" />
             </SelectTrigger>
             <SelectContent>
@@ -166,16 +171,16 @@ export function VaultStep({ initialJob, onDone, onAuthRequired }: VaultStepProps
         {subs && subs.inaccessibleTenants.length > 0 && (
           <p className="text-xs text-muted-foreground">
             Some directories need an extra sign-in (e.g. MFA) and were skipped: {subs.inaccessibleTenants.map((t) => t.name).join(', ')}. To
-            use one of them, sign out and sign in with that directory selected.
+            use one of them, choose “Use another account” above and sign in with that directory selected.
           </p>
         )}
       </div>
 
       {selected && (
         <div className="space-y-2">
-          <Label>Region</Label>
+          <Label htmlFor="region">Region</Label>
           <Select value={location} onValueChange={setLocation}>
-            <SelectTrigger className="w-full">
+            <SelectTrigger id="region" className="w-full">
               <SelectValue placeholder="Choose a region" />
             </SelectTrigger>
             <SelectContent>
@@ -186,7 +191,7 @@ export function VaultStep({ initialJob, onDone, onAuthRequired }: VaultStepProps
               ))}
             </SelectContent>
           </Select>
-          <p className="text-xs text-muted-foreground">Used only if a new vault is created. An existing SecureVault vault in this subscription is reused.</p>
+          <p className="text-xs text-muted-foreground">Used only if a new vault is created. Your existing SecureVault vault in this subscription (if any) is reused.</p>
         </div>
       )}
 
@@ -207,8 +212,9 @@ export function VaultStep({ initialJob, onDone, onAuthRequired }: VaultStepProps
       <div className="text-xs text-muted-foreground border border-border/50 rounded-md p-3 flex gap-2">
         <ShieldCheck size={18} className="shrink-0 text-accent" />
         <span>
-          SecureVault creates a Standard Key Vault with Azure RBAC, soft delete and purge protection (deleted secrets stay recoverable for 90 days), and
-          grants only your account the “Key Vault Secrets Officer” role on it. Cost is typically a few cents per month.
+          SecureVault checks your permissions first, then creates a Standard Key Vault with Azure RBAC, soft delete and purge protection (deleted
+          secrets stay recoverable for 90 days) and grants your account the “Key Vault Secrets Officer” role on it. If you already have a SecureVault
+          vault in this subscription (e.g. from another computer), it is reused. Cost is typically a few cents per month.
         </span>
       </div>
 

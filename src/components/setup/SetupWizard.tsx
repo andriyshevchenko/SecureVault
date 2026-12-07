@@ -2,6 +2,7 @@ import { AppStatus, Job, MigrationReport, ProvisionResult } from '@/lib/types'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { CheckCircle } from '@phosphor-icons/react'
 import { toast } from 'sonner'
+import { ApiClient } from '@/lib/api'
 import { SignInStep } from './SignInStep'
 import { VaultStep } from './VaultStep'
 import { MigrationPanel } from './MigrationPanel'
@@ -70,10 +71,24 @@ export function SetupWizard({ status, step, onRefresh, onMigrationDone }: SetupW
 
         <Card className="bg-card/60 border-border/50">
           <CardHeader>
-            <CardTitle className="text-xl">{COPY[step].title}</CardTitle>
+            <CardTitle className="text-xl">
+              <h2>{COPY[step].title}</h2>
+            </CardTitle>
             <CardDescription>{COPY[step].description}</CardDescription>
             {step !== 'signin' && status.auth.account && (
-              <p className="text-xs text-muted-foreground">Signed in as {status.auth.account.username}</p>
+              <p className="text-xs text-muted-foreground">
+                Signed in as {status.auth.account.username} ·{' '}
+                <button
+                  type="button"
+                  className="underline underline-offset-4 hover:text-foreground"
+                  onClick={async () => {
+                    await ApiClient.logout().catch(() => {})
+                    onRefresh()
+                  }}
+                >
+                  Use another account
+                </button>
+              </p>
             )}
           </CardHeader>
           <CardContent>

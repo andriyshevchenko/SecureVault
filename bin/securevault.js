@@ -15,16 +15,17 @@ function printHelp() {
   console.log(`
 TOOL: SecureVault v${VERSION}
 PURPOSE: Secret manager. Secrets are stored in Azure Key Vault (nothing sensitive is kept on this computer). Injects secrets as environment variables into any command via profiles.
-SECURITY: Raw secret values are NEVER returned by any API endpoint or printed. A secret value leaves the vault only when injected into a command via "securevault run --profile". An AI agent using this tool cannot read secret values — it can only inject them into processes via profiles.
+SECURITY: Raw secret values are never returned by the API and never printed by SecureVault. A value leaves the vault only when "securevault run --profile" injects it into a command. Note: whatever runs under your account (including an AI agent) can still make an injected command print its environment, so treat profiles as granting access.
 
 COMMANDS:
-  securevault                               Start the dashboard (http://localhost:5000) and open it in the browser.
-                                            Everything else — Azure sign-in, choosing a subscription, creating the vault,
-                                            migrating old local secrets, managing secrets and profiles — is done there.
-                                            Options: --port <n> (or SECUREVAULT_PORT), --no-open
+  securevault                               Start the dashboard (http://127.0.0.1:5000, or the next free port) and open it in the browser.
+                                            If it is already running, just open it. Everything else — Azure sign-in, choosing a
+                                            subscription, creating the vault, migrating old local secrets, managing secrets and
+                                            profiles — is done there. Options: --port <n> (or SECUREVAULT_PORT), --no-open
   securevault run <command> --profile <name>  Execute <command> with secrets from <name> profile injected as environment variables.
                                             Use "--" before <command> (securevault run --profile <name> -- <command>) so the command keeps its own flags.
                                             Add "--detach" to launch the command in the background and return immediately.
+                                            The command is not started if a mapped secret is missing, unless --allow-missing is given.
   securevault health                        Check the configuration, the Azure sign-in and access to the vault.
   securevault list                          Print all stored secret titles and categories. Does NOT print secret values.
   securevault profiles                      Print all profiles with their environment variable names.
@@ -34,15 +35,17 @@ COMMANDS:
 
 WORKFLOW FOR AI AGENTS:
   Step 1: Run "securevault health". If it reports that setup or sign-in is needed, ask the user to run "securevault" and finish it in the dashboard.
+          Never sign in, create profiles or call the REST API on the user's behalf unless they ask you to.
   Step 2: Run "securevault profiles" to see available profiles and their env var names.
   Step 3: Run "securevault run --profile <name> -- <your-command>" to execute a command with secrets injected.
-  IMPORTANT: You do NOT need secret values. Use profiles to inject them. Values are resolved from the vault at runtime and never exposed to you.
+  IMPORTANT: You do NOT need secret values. Use profiles to inject them; do not print or log the injected environment.
 
 KEY CONCEPTS:
   - Secret: a named credential (title, category, notes) stored in the vault. Created in the dashboard.
   - Profile: a named set of mappings from environment variable names to secrets. Created in the dashboard.
 
-REST API (dashboard running on localhost:5000; write requests require the header "X-SecureVault-Request: 1"):
+REST API (served by the running dashboard). Every request except /api/health needs the header "X-SecureVault-Token: <token>";
+the port and token of the running dashboard are in session.json in the SecureVault config folder (readable only by you):
   GET    /api/secrets                  List secrets (id, title, category, notes, preview, createdAt, updatedAt — NO raw values)
   POST   /api/secrets                  Create secret. Body: {id, title, value, category, notes?}
   PUT    /api/secrets/:id              Update secret. Body: partial fields to update.
@@ -87,11 +90,15 @@ async function checkHealth() {
     ok = false;
     console.error(`❌ ${auth.expired ? 'Azure sign-in expired' : 'Not signed in to Azure'}. Run \`securevault\` and sign in from the dashboard.`);
   }
-  console.log(
-    auth.persistence.available
-      ? '✅ Sign-in is remembered in the OS-protected credential store'
-      : 'ℹ️  OS-protected token cache unavailable: browser/device-code sign-in lasts only while the dashboard runs'
-  );
+  if (auth.method === 'azure-cli') {
+    console.log('ℹ️  Signed in through Azure CLI: its own token cache is used');
+  } else {
+    console.log(
+      auth.persistence.available
+        ? '✅ Sign-in is remembered in the OS-protected credential store'
+        : `⚠️  No usable OS-protected credential store (${runtime.auth.persistence.reason ?? 'unavailable'}): browser/device-code sign-in lasts only while the dashboard runs, so \`securevault run\` cannot use it`
+    );
+  }
 
   if (ok) {
     try {
@@ -172,6 +179,8 @@ function openBrowser(url) {
 }
 
 function optionValue(args, name) {
+  const inline = args.find((a) => a.startsWith(`${name}=`));
+  if (inline) return inline.slice(name.length + 1);
   const i = args.indexOf(name);
   return i !== -1 && i + 1 < args.length ? args[i + 1] : undefined;
 }
@@ -226,17 +235,31 @@ if (cmd) {
   process.exit(1);
 }
 
+const noOpen = args.includes('--no-open');
+const { resolveConfigDir } = await import('../server/config.js');
+const { findRunningDashboard, dashboardUrl } = await import('../server/session.js');
+const configDir = resolveConfigDir();
+
+// Already running (e.g. started from another terminal)? Just open it. The
+// token check guarantees it is really our dashboard, not something squatting
+// on the port.
+const running = await findRunningDashboard(configDir);
+if (running) {
+  const url = dashboardUrl(running.port, running.token);
+  console.log(`✅ SecureVault is already running: ${url}`);
+  if (!noOpen) openBrowser(url);
+  process.exit(0);
+}
+
 console.log('🔒 Starting SecureVault...\n');
-const { startServer, resolvePort } = await import('../server/index.js');
+const { startServer } = await import('../server/index.js');
 
 let started;
 try {
-  started = await startServer({ port: optionValue(args, '--port') });
+  started = await startServer({ port: optionValue(args, '--port'), configDir });
 } catch (err) {
-  if (err?.code === 'EADDRINUSE') {
-    const port = resolvePort(optionValue(args, '--port'));
-    console.error(`❌ Port ${port} is already in use. Is SecureVault already running? Open http://localhost:${port}`);
-    console.error('   Or start it on another port: securevault --port 5050');
+  if (err?.code === 'EADDRINUSE' || err?.code === 'EACCES') {
+    console.error(`❌ ${err.message} Close the program using it, or start SecureVault on another port: securevault --port 5050`);
   } else {
     console.error('❌ Failed to start SecureVault:', err.message);
   }
@@ -245,7 +268,7 @@ try {
 
 console.log(`✅ SecureVault is running: ${started.url}`);
 console.log('   Sign in, set up the vault and manage secrets in the browser. Press Ctrl+C to stop.\n');
-if (!args.includes('--no-open')) openBrowser(started.url);
+if (!noOpen) openBrowser(started.url);
 
 const shutdown = () => {
   console.log('\n🛑 Shutting down SecureVault...');

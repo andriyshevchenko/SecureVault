@@ -20,7 +20,7 @@ npm install -g @mcborov01/securevault
 securevault
 ```
 
-The dashboard opens at `http://localhost:5000`. Then, all in the browser:
+The dashboard opens in your browser (at `http://127.0.0.1:5000`, or the next free port). Then, all in the browser:
 
 1. **Sign in to Azure** — with your browser, with a device code (for remote desktop / SSH), or by reusing an `az login` session.
 2. **Choose a subscription and region** — the dashboard lists every subscription you can access. Press **Set up vault**.
@@ -30,22 +30,33 @@ The only thing you need beforehand is an Azure subscription (a free or pay-as-yo
 
 ### Upgrading from 2.x
 
-Update the package and run `securevault`. The dashboard walks you through sign-in and vault setup, then offers the one-time migration of your existing secrets and profiles. Each value is read back from Key Vault and compared before the local copy is removed; anything that fails stays local and can be retried. Re-running the migration is safe.
+1. Stop SecureVault 2.x if it is running (Ctrl+C in its window). On Windows a running 2.x keeps a file locked and the update can fail with `EBUSY`/`EPERM`.
+2. `npm install -g @mcborov01/securevault` (Node.js 22 or newer).
+3. Run `securevault`.
+
+The dashboard walks you through sign-in and vault setup, then offers the one-time migration of your existing secrets and profiles:
+- each value is read back from Key Vault and compared before the local copy is removed;
+- anything that fails stays local and can be retried;
+- re-running the migration is safe and never creates duplicates;
+- if a local file is damaged, nothing is migrated or deleted, and the dashboard tells you which file.
+
+Choose **Later** to skip it for now.
 
 ## CLI
 
 ```bash
-securevault                                   # Start the dashboard and open it in the browser
-securevault --port 5050 --no-open             # Custom port, don't open a browser (or SECUREVAULT_PORT)
+securevault                                   # Start the dashboard (or open the running one) in the browser
+securevault --port 5050 --no-open             # Fixed port, don't open a browser (or SECUREVAULT_PORT)
 securevault run --profile <name> -- <cmd>     # Run a command with the profile's secrets as env vars
 securevault run <cmd> --profile <name> --detach  # Launch detached, return immediately
+securevault run --profile <name> --allow-missing -- <cmd>  # Run even if a mapped secret no longer exists
 securevault list                              # List secret titles (never values)
 securevault profiles                          # List profiles and their env var names
 securevault health                            # Check setup, Azure sign-in and vault access
 securevault --help
 ```
 
-`securevault run` signs in silently from the dashboard's session and never opens a browser by itself. If the Azure session has ended, it stops and tells you to sign in from the dashboard.
+`securevault run` signs in silently from the dashboard's session and never opens a browser by itself. If the Azure session has ended, it stops and tells you to sign in from the dashboard. If a secret mapped in the profile no longer exists, the command is not started (unless you pass `--allow-missing`).
 
 ### Environment profiles
 
@@ -67,9 +78,9 @@ SecureVault fetches the values from Key Vault at run time and injects them into 
 | Key Vault | `securevault-<random>`, Standard SKU, **Azure RBAC** authorization (no access policies), **soft delete** with 90-day retention, **purge protection** on |
 | Role assignment | **Key Vault Secrets Officer** for your account, scoped to that vault only |
 
-If a vault tagged `managed-by=securevault` already exists in the subscription (for example, created from another computer), it is reused instead of creating a new one. Cost is typically a few cents a month (Key Vault Standard charges per 10,000 operations).
+The vault is tagged with your Entra ID object id. If **your** SecureVault vault already exists in the subscription (for example, you created it from another computer), it is reused. A vault created by someone else in a shared subscription is never picked up. Cost is typically a few cents a month (Key Vault Standard charges per 10,000 operations).
 
-To create the role assignment your account needs **Owner** or **User Access Administrator** on the subscription. The person who created the subscription has this by default.
+Your account needs **Owner**, **User Access Administrator** or **Role Based Access Control Administrator** on the subscription to grant itself access. The person who created the subscription has Owner by default. This is checked **before** anything is created, so a missing permission never leaves an unusable vault behind.
 
 ## Security model
 
@@ -77,30 +88,35 @@ To create the role assignment your account needs **Owner** or **User Access Admi
 
 - Secret values, secret metadata (title, category, notes, preview) and profiles are all stored **inside Key Vault secrets**. Metadata is not kept in Key Vault tags, because tags are visible to anyone with the read-only "Key Vault Reader" role.
 - Locally, SecureVault keeps only non-secret settings (`config.json`: which vault and subscription, and the sign-in method) and an Azure *authentication record* (account name and tenant, no tokens).
-- Azure tokens are held by Microsoft's MSAL token cache in the **OS-protected store**: DPAPI on Windows, Keychain on macOS, libsecret on Linux. If no protected store is available, tokens stay **in memory** for the lifetime of the dashboard. SecureVault never falls back to an unencrypted token file.
+- Azure tokens are held by Microsoft's MSAL token cache in the **OS-protected store**: DPAPI on Windows, Keychain on macOS, libsecret on Linux. The store is tested at start-up; if it is not usable, tokens stay **in memory** for the lifetime of the dashboard, and SecureVault never falls back to an unencrypted token file.
+  - On macOS and Linux this store is a single Keychain / keyring item shared by every app that uses Microsoft's cache plugin. That is a limitation of the plugin.
+  - The **Azure CLI** sign-in method uses Azure CLI's own token cache, which on macOS and Linux is a plain file in `~/.azure`. Prefer browser or device-code sign-in where a keyring exists.
 
 **Azure session**
 
 - SecureVault does not manage the session lifetime: there are no custom expirations and no forced re-logins. Token refresh and session length are governed by your Entra ID policies (refresh-token lifetime, Conditional Access sign-in frequency). When Entra ID requires a new sign-in, the dashboard asks for one.
 - Background work (`securevault run`, API calls) is silent-only and never pops up a login.
-- **Sign out** in the dashboard forgets the account in SecureVault. It does not sign you out of Azure elsewhere.
+- **Sign out** in the dashboard makes SecureVault forget the account and the sign-in method on this computer. It does not revoke anything or sign you out of Azure elsewhere.
+- Subscriptions in other directories (guest / multi-tenant accounts) get tokens issued for that directory.
 
 **Vault**
 
-- Least privilege: only your account gets data-plane access ("Key Vault Secrets Officer"), scoped to the one vault.
+- Least privilege: SecureVault grants only your account data-plane access ("Key Vault Secrets Officer"), scoped to the one vault.
 - Deleting a secret is a soft delete. It stays recoverable for 90 days and cannot be purged early (purge protection), which guards against accidental or malicious deletion.
 
 **Local dashboard / API**
 
 - Listens on `127.0.0.1` only. The dashboard and API share one origin, and no CORS headers are sent.
-- A `Host` header allow-list blocks DNS-rebinding attacks.
-- Every state-changing request must carry `X-SecureVault-Request: 1`. Browsers cannot send that header cross-origin without a CORS preflight, which is never approved, so other websites cannot forge requests (CSRF). A request with a foreign `Origin` is rejected.
-- Strict Content-Security-Policy, `X-Frame-Options: DENY`, `no-store` on API responses.
-- **Raw secret values are never returned by any endpoint.** The UI shows only a short prefix of long values so you can recognise them.
+- **Per-launch session token.** Every API call needs `X-SecureVault-Token`. The token is random for each launch and stored in `session.json`, which only your OS user can read. The browser receives it in the URL fragment, which is never sent to a server.
+  - Other local users or processes cannot use the API, and other websites cannot forge requests (CSRF).
+  - Running `securevault` again opens the existing dashboard, after it proves it knows the token without revealing it, so nothing squatting on the port is trusted.
+- A `Host` header allow-list blocks DNS-rebinding attacks, and a write with a foreign `Origin` is rejected.
+- Strict Content-Security-Policy with no third-party hosts (fonts are bundled), `X-Frame-Options: DENY`, `no-store` on API responses.
+- **Raw secret values are never returned by any endpoint.** The UI shows only a short prefix of long values so you can recognise them. Anything that runs as your user can still use `securevault run` to make a command print its environment, so treat profiles as granting access.
 
 ## API
 
-Served by the dashboard process (default `http://localhost:5000`). Write requests need the header `X-SecureVault-Request: 1`.
+Served by the running dashboard. Every request except `/api/health` needs the header `X-SecureVault-Token: <token>`. The port and token of the running dashboard are in `session.json` in the config folder (see below).
 
 | Method | Endpoint | Description |
 |---|---|---|
@@ -130,9 +146,9 @@ Secret storage is behind a small provider contract (`server/providers/provider.j
 
 ## System requirements
 
-- **Node.js** 20+ and **npm** 10+
+- **Node.js** 22+ and **npm** 10+
 - An Azure subscription
-- Optional: on Linux, a running Secret Service (GNOME Keyring / KWallet) so the Azure sign-in is remembered between commands. Without it, sign in with the **Azure CLI** method so that `securevault run` works from other terminals.
+- So that the Azure sign-in is remembered between commands, SecureVault needs a working OS credential store: built in on Windows and macOS; on Linux a running Secret Service (GNOME Keyring / KWallet). Without it, browser and device-code sign-ins last only while the dashboard is open, and `securevault health` and the sign-in screen tell you so. In that case the **Azure CLI** method is the alternative (see the note on its token files above).
 
 Local files (non-secret) are in:
 - Windows: `%LOCALAPPDATA%\SecureVault\`
@@ -145,7 +161,7 @@ Local files (non-secret) are in:
 git clone https://github.com/andriyshevchenko/SecureVault.git
 cd SecureVault
 npm install
-npm run build && npm run server   # dashboard + API on http://localhost:5000
+npm run build && npm run server   # dashboard + API on http://127.0.0.1:5000 (URL with token is printed)
 # or, with hot reload:
 npm run server:dev                # API on :5000
 npm run dev                       # UI on :5173 (proxies /api to :5000)

@@ -23,6 +23,10 @@ export function createMemoryProvider() {
     async listDocuments(name) {
       return [...collection(name).entries()].map(([id, data]) => ({ id, data: structuredClone(data) }));
     },
+    async getDocument(name, id) {
+      const c = collection(name);
+      return c.has(id) ? structuredClone(c.get(id)) : null;
+    },
     async putDocument(name, id, data) {
       collection(name).set(id, structuredClone(data));
     },

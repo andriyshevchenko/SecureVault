@@ -10,6 +10,7 @@ export function parseArgs(args) {
   const commandParts = [];
   let profileName = null;
   let detach = false;
+  let allowMissing = false;
   let passthrough = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -24,14 +25,18 @@ export function parseArgs(args) {
     } else if (args[i] === '--profile' && i + 1 < args.length) {
       profileName = args[i + 1];
       i++; // skip the profile value
+    } else if (args[i].startsWith('--profile=')) {
+      profileName = args[i].slice('--profile='.length);
     } else if (args[i] === '--detach') {
       detach = true;
+    } else if (args[i] === '--allow-missing') {
+      allowMissing = true;
     } else {
       commandParts.push(args[i]);
     }
   }
 
-  return { commandParts, profileName, detach };
+  return { commandParts, profileName, detach, allowMissing };
 }
 
 function explain(err) {
@@ -46,7 +51,7 @@ function explain(err) {
 }
 
 export async function runCommand(args, { runtimeFactory = createRuntime } = {}) {
-  const { commandParts, profileName, detach } = parseArgs(args);
+  const { commandParts, profileName, detach, allowMissing } = parseArgs(args);
 
   if (!profileName) {
     console.error('Error: --profile <name> is required.');
@@ -61,17 +66,36 @@ export async function runCommand(args, { runtimeFactory = createRuntime } = {}) 
   // Resolve secrets from the configured provider. Sign-in is silent only: a
   // background command never opens a browser.
   let resolved;
+  let runtime = null;
   try {
-    const runtime = await runtimeFactory();
+    runtime = await runtimeFactory();
     resolved = await runtime.getService().resolveProfileEnv(profileName);
   } catch (err) {
-    console.error(`Error: ${explain(err)}`);
-    if (err?.code !== ErrorCodes.NOT_FOUND) console.error('SecureVault will not run a command with missing secrets. Aborting.');
+    const noCache =
+      err?.code === ErrorCodes.AUTH_REQUIRED && runtime?.auth?.persistence?.available === false && runtime.auth.settings?.().method !== 'azure-cli';
+    console.error(
+      `Error: ${
+        noCache
+          ? 'This computer has no usable OS credential store (Keychain / keyring / DPAPI), so the dashboard sign-in cannot be shared with other commands. ' +
+            'Unlock or install a keyring, or sign in with the "Azure CLI" method in the dashboard.'
+          : explain(err)
+      }`
+    );
+    if (err?.code !== ErrorCodes.NOT_FOUND) console.error('The command was not started.');
     return 1;
   }
 
-  for (const envVar of resolved.missing) {
-    console.warn(`Warning: The secret mapped to env var "${envVar}" no longer exists. Skipping.`);
+  if (resolved.missing.length > 0) {
+    if (!allowMissing) {
+      console.error(
+        `Error: ${resolved.missing.length} secret(s) of profile "${profileName}" no longer exist: ${resolved.missing.join(', ')}.\n` +
+          'Fix the profile in the dashboard, or pass --allow-missing to run without them.'
+      );
+      return 1;
+    }
+    for (const envVar of resolved.missing) {
+      console.warn(`Warning: The secret mapped to env var "${envVar}" no longer exists. Skipping (--allow-missing).`);
+    }
   }
 
   if (resolved.injected.length > 0) {

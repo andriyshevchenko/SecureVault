@@ -73,6 +73,7 @@ export interface MigrationInfo {
   secrets: number
   profiles: number
   error?: string
+  dismissed: boolean
   lastRun: { completedAt: number; secrets: number; profiles: number; failed: number; localDeleted: boolean } | null
 }
 
@@ -131,7 +132,7 @@ export interface ProvisionResult {
 }
 
 export interface MigrationReport {
-  secrets: { total: number; migrated: number; alreadyPresent: number; failed: { title: string; reason: string }[] }
+  secrets: { total: number; migrated: number; alreadyPresent: number; duplicates: number; failed: { title: string; reason: string }[] }
   profiles: {
     total: number
     migrated: number
