@@ -58,6 +58,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added validation for loaded metadata to handle corrupted files gracefully
 - Extracted persistence functions to separate module for better testability
 
+## [3.1.0] - 2026-12-09
+
+### Added
+- **Create a dedicated Azure subscription from the dashboard.** The option is shown when your billing account allows it (Microsoft Customer Agreement, including most new individual pay-as-you-go accounts). Enter the name, billing account, region, monthly budget and alert emails. SecureVault creates the subscription, waits for your access and continues with the vault. A retry never creates a second subscription.
+- **Monthly budget with email alerts** at 50%, 80% and 100% and on forecast overrun, set during setup. It is required for a new subscription and optional for an existing one. The budget and its alert emails are shown in Settings, with a link to the subscription's costs.
+- A setup step can finish with a warning. A budget that cannot be set does not fail the setup.
+
+### Changed
+- For older individual pay-as-you-go accounts, the dashboard explains why the subscription has to be created once in the portal.
+
 ## [3.0.0] - 2026-12-07
 
 ### Changed (breaking)

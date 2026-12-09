@@ -187,6 +187,33 @@ describe('HTTP API', () => {
       expect(job.steps).toEqual([expect.objectContaining({ key: 'vault', status: 'done', detail: 'securevault-abc' })]);
     });
 
+    it('validates the create-subscription request before starting a job', async () => {
+      const calls = [];
+      const setup = { provision: async (params) => calls.push(params) };
+      const { app, jobs } = build({ configured: false, setup });
+      const section = '/providers/Microsoft.Billing/billingAccounts/acc1/billingProfiles/BP1/invoiceSections/IS1';
+      const send = (b) => request(app).post('/api/setup/provision').set(W).send(b);
+
+      expect((await send({ mode: 'create', newSubscription: { billingScope: section, displayName: 'SV' }, location: 'westeurope' })).status).toBe(400); // no budget
+      expect((await send({ mode: 'create', newSubscription: { billingScope: '/x', displayName: 'SV' }, budget: { amount: 5, emails: ['a@b.co'] } })).status).toBe(400);
+      expect((await send({ mode: 'create', newSubscription: { billingScope: section, displayName: 'SV' }, budget: { amount: -1, emails: ['a@b.co'] } })).status).toBe(400);
+      expect((await send({ mode: 'magic' })).status).toBe(400);
+      expect(calls).toHaveLength(0);
+
+      const ok = await send({ mode: 'create', newSubscription: { billingScope: section, displayName: 'SV' }, budget: { amount: 5, emails: ['a@b.co'] }, location: 'westeurope' });
+      expect(ok.status).toBe(202);
+      await waitForJob(app, ok.body.id);
+      expect(calls[0]).toEqual(expect.objectContaining({ mode: 'create', budget: { amount: 5, emails: ['a@b.co'] } }));
+      expect(jobs.active('provision')).toBeNull();
+    });
+
+    it('exposes billing options for the dashboard', async () => {
+      const setup = { billingOptions: async () => ({ canCreate: false, reason: 'individual-legacy', scopes: [], suggestedEmail: 'me@x.co' }) };
+      const res = await request(build({ configured: false, setup }).app).get('/api/azure/billing').set(W);
+      expect(res.body).toEqual(expect.objectContaining({ canCreate: false, reason: 'individual-legacy' }));
+      expect((await request(build({ configured: false, setup }).app).get('/api/azure/billing')).status).toBe(401); // token required
+    });
+
     it('disconnect forgets the provider locally', async () => {
       const { app, runtime } = build();
       await request(app).post('/api/setup/disconnect').set(W).expect(200);

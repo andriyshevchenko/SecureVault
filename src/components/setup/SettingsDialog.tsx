@@ -95,7 +95,15 @@ export function SettingsDialog({ open, onOpenChange, status, onChanged }: Settin
               <Row label="Subscription" value={p.subscriptionId} />
               <Row label="Resource group" value={p.resourceGroup} />
               <Row label="Region" value={p.location} />
+              <Row label="Monthly budget" value={p.budget ? `${p.budget.amount}${p.budget.currency ? ` ${p.budget.currency}` : ''} · alerts to ${p.budget.emails.join(', ')}` : null} />
               <div className="flex flex-wrap gap-2 pt-1">
+                {p.budgetUrl && (
+                  <Button variant="outline" size="sm" asChild>
+                    <a href={p.budgetUrl} target="_blank" rel="noopener noreferrer">
+                      Costs <ArrowSquareOut className="ml-2" />
+                    </a>
+                  </Button>
+                )}
                 {p.portalUrl && (
                   <Button variant="outline" size="sm" asChild>
                     <a href={p.portalUrl} target="_blank" rel="noopener noreferrer">

@@ -18,6 +18,7 @@ import path from 'path';
 import { AppError, ErrorCodes, isAppError, validation, notFound } from './errors.js';
 import { inspectLegacy, migrateLegacy } from './migration.js';
 import { AUTH_METHODS } from './providers/azure/auth.js';
+import { validateBudget, validateNewSubscription } from './providers/azure/billing.js';
 import { TOKEN_HEADER, tokensEqual, sessionProof } from './session.js';
 
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
@@ -136,6 +137,10 @@ export function createApp({ runtime, jobs, legacy, setup, staticDir, version = '
         location: p.location,
         tenantId: p.tenantId,
         portalUrl: p.vaultResourceId ? `https://portal.azure.com/#@${p.tenantId}/resource${p.vaultResourceId}` : null,
+        budget: p.budget ? { amount: p.budget.amount, emails: p.budget.emails, currency: p.budget.currency ?? null } : null,
+        budgetUrl: p.subscriptionId
+          ? `https://portal.azure.com/#@${p.tenantId}/resource/subscriptions/${p.subscriptionId}/costByResource`
+          : null,
       };
     }
     const auth = await runtime.auth.status({ verify: true });
@@ -172,15 +177,27 @@ export function createApp({ runtime, jobs, legacy, setup, staticDir, version = '
     res.json(await setup.listLocations({ subscriptionId: String(subscriptionId ?? ''), tenantId: String(tenantId ?? '') }));
   });
 
+  app.get('/api/azure/billing', async (req, res) => {
+    res.json(await setup.billingOptions());
+  });
+
   app.post('/api/setup/provision', (req, res) => {
-    const { subscriptionId, tenantId, location, resourceGroup } = body(req);
-    for (const [k, v] of Object.entries({ subscriptionId, tenantId })) {
-      if (typeof v !== 'string' || !v) throw validation(`${k} is required`);
+    const { mode = 'existing', subscriptionId, tenantId, location, resourceGroup, newSubscription, budget } = body(req);
+    if (mode !== 'existing' && mode !== 'create') throw validation('mode must be "existing" or "create"');
+    if (mode === 'existing') {
+      for (const [k, v] of Object.entries({ subscriptionId, tenantId })) {
+        if (typeof v !== 'string' || !v) throw validation(`${k} is required`);
+      }
+    } else {
+      validateNewSubscription(newSubscription);
+      if (budget === undefined || budget === null) throw validation('Set a monthly budget for the new subscription');
     }
+    validateBudget(budget);
     if (location !== undefined && typeof location !== 'string') throw validation('location must be a string');
     if (resourceGroup !== undefined && typeof resourceGroup !== 'string') throw validation('resourceGroup must be a string');
     if (jobs.active('migration')) throw new AppError(ErrorCodes.BUSY, 'Wait for the migration to finish first.', 409);
-    const job = jobs.start('provision', (ctx) => setup.provision({ subscriptionId, tenantId, location, resourceGroup }, ctx));
+    const params = { mode, subscriptionId, tenantId, location, resourceGroup, newSubscription, budget };
+    const job = jobs.start('provision', (ctx) => setup.provision(params, ctx));
     res.status(202).json(job);
   });
 

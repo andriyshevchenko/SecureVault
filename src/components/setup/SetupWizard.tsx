@@ -23,7 +23,7 @@ const COPY: Record<SetupStep, { title: string; description: string }> = {
   },
   vault: {
     title: 'Choose where to keep your secrets',
-    description: 'Pick a subscription. SecureVault creates (or reuses) a secured Key Vault there and gives your account access.',
+    description: 'Pick a subscription — or let SecureVault create one with a budget. It then creates (or reuses) a secured Key Vault there and gives your account access.',
   },
   migrate: {
     title: 'Move your existing secrets',
@@ -37,7 +37,13 @@ export function SetupWizard({ status, step, onRefresh, onMigrationDone }: SetupW
   const labels: Record<SetupStep, string> = { signin: 'Sign in', vault: 'Vault', migrate: 'Migrate' }
 
   const onProvisioned = (result: ProvisionResult) => {
-    toast.success(result.reused ? `Connected to your existing vault ${result.vaultName}` : `Vault ${result.vaultName} is ready`)
+    toast.success(
+      result.createdSubscription
+        ? `Subscription "${result.createdSubscription.displayName}" and vault ${result.vaultName} are ready`
+        : result.reused
+          ? `Connected to your existing vault ${result.vaultName}`
+          : `Vault ${result.vaultName} is ready`
+    )
     onRefresh()
   }
 

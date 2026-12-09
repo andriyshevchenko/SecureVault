@@ -23,10 +23,10 @@ securevault
 The dashboard opens in your browser (at `http://127.0.0.1:5000`, or the next free port). Then, all in the browser:
 
 1. **Sign in to Azure** — with your browser, with a device code (for remote desktop / SSH), or by reusing an `az login` session.
-2. **Choose a subscription and region** — the dashboard lists every subscription you can access. Press **Set up vault**.
+2. **Choose a subscription and region** — the dashboard lists every subscription you can access. Or let SecureVault **create a dedicated subscription** for you, with a monthly budget and email alerts (see below). Press **Set up vault**.
 3. **Migrate** (only if you used SecureVault 2.x) — your old keychain secrets and profiles are copied to the vault, verified, and removed from this computer.
 
-The only thing you need beforehand is an Azure subscription (a free or pay-as-you-go one is enough).
+The only thing you need beforehand is an Azure account. If its billing account allows it, SecureVault can create the subscription itself; otherwise you create one subscription once in the Azure portal.
 
 ### Upgrading from 2.x
 
@@ -70,6 +70,22 @@ securevault run --profile aws -- terraform apply
 
 SecureVault fetches the values from Key Vault at run time and injects them into the child process. stdout/stderr are passed through and the exit code is forwarded.
 
+## Creating a subscription from the dashboard
+
+If your Azure billing account is under a **Microsoft Customer Agreement** (most new individual pay-as-you-go accounts, as well as company MCA, EA and partner accounts), the dashboard offers **Create a new subscription for SecureVault**. You enter:
+
+- the subscription name (default `SecureVault`);
+- the billing account, if you have more than one;
+- the region;
+- a **monthly budget** and up to five email addresses for alerts.
+
+SecureVault then creates the subscription and waits until your Owner role on it is active. It sets a monthly Cost Management budget, with emails at 50%, 80% and 100% of the limit and when the month is forecast to go over. Then it continues with the vault as usual.
+
+- Retrying after an interruption picks up the same subscription; it never creates a second one.
+- A budget only sends emails. Azure never stops resources when it is reached. SecureVault itself typically costs a few cents a month.
+- For older individual pay-as-you-go accounts (Microsoft Online Services Program), Azure does not allow apps to create subscriptions. The dashboard says so, and you create one subscription once in the portal.
+- You can also set the same budget on an existing subscription during setup.
+
 ## What gets created in Azure
 
 | Resource | Details |
@@ -77,6 +93,8 @@ SecureVault fetches the values from Key Vault at run time and injects them into 
 | Resource group | `securevault-rg` (configurable), tagged `managed-by=securevault` |
 | Key Vault | `securevault-<random>`, Standard SKU, **Azure RBAC** authorization (no access policies), **soft delete** with 90-day retention, **purge protection** on |
 | Role assignment | **Key Vault Secrets Officer** for your account, scoped to that vault only |
+| Subscription *(optional)* | Created only if you choose **Create a new subscription**, billed to the billing account you pick |
+| Budget *(optional)* | `securevault-monthly`: a monthly cost budget with email alerts |
 
 The vault is tagged with your Entra ID object id. If **your** SecureVault vault already exists in the subscription (for example, you created it from another computer), it is reused. A vault created by someone else in a shared subscription is never picked up. Cost is typically a few cents a month (Key Vault Standard charges per 10,000 operations).
 

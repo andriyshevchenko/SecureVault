@@ -31,7 +31,7 @@ export class JobRunner {
 
   /**
    * @param {string} type
-   * @param {(ctx: { step: (key: string, label: string) => { done: (detail?: string) => void, update: (detail: string) => void } }) => Promise<any>} fn
+   * @param {(ctx: { step: (key: string, label: string) => { done: (detail?: string) => void, warn: (detail: string) => void, update: (detail: string) => void } }) => Promise<any>} fn
    */
   start(type, fn) {
     if (this.active(type)) throw busy('This operation is already running.');
@@ -49,6 +49,11 @@ export class JobRunner {
         done: (detail) => {
           s.status = 'done';
           if (detail !== undefined) s.detail = detail;
+        },
+        // Finished, but with something the user should know about.
+        warn: (detail) => {
+          s.status = 'warning';
+          s.detail = detail;
         },
       };
     };
