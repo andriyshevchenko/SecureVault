@@ -56,6 +56,7 @@ function parseEmails(text: string) {
 export function VaultStep({ initialJob, onDone, onAuthRequired }: VaultStepProps) {
   const [subs, setSubs] = useState<SubscriptionList | null>(null)
   const [billing, setBilling] = useState<BillingOptions | null>(null)
+  const [billingError, setBillingError] = useState<string | null>(null)
   const [subsError, setSubsError] = useState<string | null>(null)
   const [loadingSubs, setLoadingSubs] = useState(false)
   const [mode, setMode] = useState<Mode>('existing')
@@ -77,12 +78,18 @@ export function VaultStep({ initialJob, onDone, onAuthRequired }: VaultStepProps
     setLoadingSubs(true)
     setSubsError(null)
     try {
+      setBillingError(null)
       const [list, billingOptions] = await Promise.all([
         ApiClient.getSubscriptions(),
-        ApiClient.getBillingOptions().catch(() => null), // optional feature: never block setup
+        // Optional feature: a failure must never block setup, but it is shown.
+        ApiClient.getBillingOptions().catch((err) => {
+          setBillingError(err instanceof Error ? err.message : 'Could not check your billing account')
+          return null
+        }),
       ])
       setSubs(list)
       setBilling(billingOptions)
+      if (!billingOptions?.canCreate) setMode('existing')
       if (billingOptions?.scopes.length) setBillingScope((cur) => cur || billingOptions.scopes[0].billingScope)
       if (billingOptions?.suggestedEmail) setBudgetEmails((cur) => cur || billingOptions.suggestedEmail)
       const enabled = list.subscriptions.filter((s) => s.state === 'Enabled')
@@ -213,36 +220,50 @@ export function VaultStep({ initialJob, onDone, onAuthRequired }: VaultStepProps
         </p>
       ) : (
         <>
-          {canCreate && (
-            <RadioGroup value={mode} onValueChange={(v) => setMode(v as Mode)} aria-label="Subscription" className="grid gap-2">
-              {(
-                [
-                  ['existing', 'Use an existing subscription', enabledSubs.length === 0 ? 'You have none yet.' : `${enabledSubs.length} available`],
-                  ['create', 'Create a new subscription for SecureVault', 'A separate subscription with its own monthly budget and email alerts.'],
-                ] as const
-              ).map(([value, title, hint]) => (
-                <Label
-                  key={value}
-                  htmlFor={`mode-${value}`}
-                  className={`cursor-pointer flex items-start gap-3 rounded-lg border p-3 font-normal focus-within:ring-2 focus-within:ring-accent ${
-                    mode === value ? 'border-accent bg-accent/10' : 'border-border/50 bg-card/40 hover:border-accent/40'
-                  }`}
-                >
-                  <RadioGroupItem id={`mode-${value}`} value={value} className="mt-0.5" disabled={value === 'existing' && enabledSubs.length === 0} />
-                  <span>
-                    <span className="block font-medium">{title}</span>
-                    <span className="block text-xs text-muted-foreground">{hint}</span>
-                  </span>
-                </Label>
-              ))}
-            </RadioGroup>
-          )}
+          {/* Both choices are always visible; an unavailable one is disabled with the reason. */}
+          <RadioGroup value={mode} onValueChange={(v) => setMode(v as Mode)} aria-label="Subscription" className="grid gap-2">
+            {(
+              [
+                {
+                  value: 'existing',
+                  title: 'Use an existing subscription',
+                  hint: enabledSubs.length === 0 ? 'You have none yet.' : `${enabledSubs.length} available`,
+                  disabled: enabledSubs.length === 0,
+                },
+                {
+                  value: 'create',
+                  title: 'Create a new subscription for SecureVault',
+                  hint: canCreate
+                    ? 'A separate subscription with its own monthly budget and email alerts.'
+                    : billingError
+                      ? `Not available right now: ${billingError} Press refresh to try again.`
+                      : billing
+                        ? `Not available for this account. ${UNAVAILABLE_REASON[billing.reason] ?? ''}`
+                        : 'Checking your billing account…',
+                  disabled: !canCreate,
+                },
+              ] as const
+            ).map(({ value, title, hint, disabled }) => (
+              <Label
+                key={value}
+                htmlFor={`mode-${value}`}
+                className={`flex items-start gap-3 rounded-lg border p-3 font-normal focus-within:ring-2 focus-within:ring-accent ${
+                  disabled ? 'cursor-not-allowed opacity-70 border-border/50' : 'cursor-pointer'
+                } ${mode === value ? 'border-accent bg-accent/10' : disabled ? '' : 'border-border/50 bg-card/40 hover:border-accent/40'}`}
+              >
+                <RadioGroupItem id={`mode-${value}`} value={value} className="mt-0.5" disabled={disabled} />
+                <span>
+                  <span className="block font-medium">{title}</span>
+                  <span className="block text-xs text-muted-foreground">{hint}</span>
+                </span>
+              </Label>
+            ))}
+          </RadioGroup>
 
           {mode === 'existing' &&
             (enabledSubs.length === 0 ? (
               <div className="text-sm text-muted-foreground border border-border/50 rounded-md p-3 space-y-2">
                 <p>No active subscriptions were found for this account.</p>
-                {billing && !billing.canCreate && UNAVAILABLE_REASON[billing.reason] && <p>{UNAVAILABLE_REASON[billing.reason]}</p>}
                 <p>
                   Create one once at{' '}
                   <a className="underline" href="https://portal.azure.com/#create/Microsoft.Subscription" target="_blank" rel="noopener noreferrer">
