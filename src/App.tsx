@@ -233,6 +233,8 @@ function App() {
     setEditingProfile(null)
   }
 
+  const usedCategories = useMemo(() => new Set<string>(secrets.map((s) => s.category)), [secrets])
+
   const filteredSecrets = secrets.filter((secret) => {
     const matchesSearch = 
       secret.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -474,6 +476,7 @@ function App() {
                 <CategoryFilter
                   selected={selectedCategory}
                   onSelect={setSelectedCategory}
+                  available={usedCategories}
                 />
               </div>
 

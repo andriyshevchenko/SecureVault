@@ -11,7 +11,26 @@ import { randomUUID } from 'crypto';
 import { assertProvider } from './providers/provider.js';
 import { validation, notFound, conflict } from './errors.js';
 
-export const VALID_CATEGORIES = ['password', 'api-key', 'token', 'certificate', 'note', 'other'];
+export const VALID_CATEGORIES = [
+  'password',
+  'api-key',
+  'token',
+  'oauth-client',
+  'connection-string',
+  'webhook',
+  'ssh-key',
+  'encryption-key',
+  'certificate',
+  'license-key',
+  'recovery-codes',
+  'crypto-wallet',
+  'note',
+  'other',
+];
+
+// For these, even the first characters give an attacker a real head start
+// (part of a seed phrase or of a one-time code), so no preview is kept.
+export const NO_PREVIEW_CATEGORIES = new Set(['recovery-codes', 'crypto-wallet', 'encryption-key']);
 
 export const LIMITS = Object.freeze({
   idLength: 64,
@@ -37,7 +56,8 @@ export const ID_PATTERN = /^[a-z0-9-]{1,64}$/;
 // provider (never locally) together with the other metadata.
 const PREVIEW_PREFIX_LEN = 4;
 const PREVIEW_MIN_LENGTH = 12;
-export function computePreview(value) {
+export function computePreview(value, category) {
+  if (NO_PREVIEW_CATEGORIES.has(category)) return '';
   if (typeof value !== 'string' || value.length < PREVIEW_MIN_LENGTH) return '';
   return value.slice(0, PREVIEW_PREFIX_LEN);
 }
@@ -261,7 +281,7 @@ export class VaultService {
       title: title.trim(),
       category,
       notes: notes ?? '',
-      preview: computePreview(value),
+      preview: computePreview(value, category),
       createdAt: input.createdAt ?? now,
       updatedAt: input.updatedAt ?? now,
       ...(legacyId ? { legacyId: String(legacyId) } : {}),
@@ -315,7 +335,12 @@ export class VaultService {
         title: title !== undefined ? title.trim() : existing.title,
         category: category ?? existing.category,
         notes: notes !== undefined ? notes : existing.notes,
-        preview: value !== undefined ? computePreview(value) : existing.preview,
+        preview:
+          value !== undefined
+            ? computePreview(value, category ?? existing.category)
+            : NO_PREVIEW_CATEGORIES.has(category ?? existing.category)
+              ? ''
+              : existing.preview,
         updatedAt: Math.max(updatedAt ?? this.now(), (existing.updatedAt ?? 0) + 1),
       };
       validateDocumentSize(updated, 'Secret metadata');

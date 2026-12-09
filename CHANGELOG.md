@@ -58,6 +58,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added validation for loaded metadata to handle corrupted files gracefully
 - Extracted persistence functions to separate module for better testability
 
+## [3.2.0] - 2026-12-09
+
+### Added
+- More secret types: OAuth Client Secret, Connection String, Webhook URL, SSH Key, Encryption Key, License Key, Recovery Codes and Crypto Wallet. "Note" is now labelled "Secure Note".
+- Keys, certificates, recovery codes, wallets and notes are entered in a multi-line field that keeps line breaks. The field stays blurred until you press "Show".
+- Short hints under the value field for some types, e.g. "include the BEGIN/END lines".
+
+### Changed
+- The category filter shows only the types you actually use.
+- No preview of the first characters is kept for Recovery Codes, Crypto Wallet and Encryption Key.
+
 ## [3.1.1] - 2026-12-09
 
 ### Fixed
