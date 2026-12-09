@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Secret, SecretCategory, SecretFormData } from '@/lib/types'
-import { CATEGORIES } from '@/lib/categories'
+import { CATEGORIES, categoryInfo } from '@/lib/categories'
+import { Eye, EyeSlash } from '@phosphor-icons/react'
 import {
   Dialog,
   DialogContent,
@@ -44,8 +45,12 @@ export function SecretDialog({
     category: 'password',
     notes: '',
   })
+  const [revealed, setRevealed] = useState(false)
+  const info = categoryInfo(formData.category)
+  const multiline = Boolean(info?.multiline)
 
   useEffect(() => {
+    setRevealed(false)
     if (initialData) {
       setFormData({
         title: initialData.title,
@@ -121,18 +126,51 @@ export function SecretDialog({
               </Select>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="value">Secret Value</Label>
-              <Input
-                id="value"
-                type="password"
-                value={formData.value}
-                onChange={(e) =>
-                  setFormData({ ...formData, value: e.target.value })
-                }
-                placeholder={mode === 'edit' ? 'Leave blank to keep current value' : 'Enter your secret'}
-                required={mode === 'add'}
-                className="bg-muted/30 border-border/50 font-mono"
-              />
+              <div className="flex items-center justify-between">
+                <Label htmlFor="value">Secret Value</Label>
+                {multiline && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => setRevealed((r) => !r)}
+                    aria-pressed={revealed}
+                  >
+                    {revealed ? <EyeSlash className="mr-1" /> : <Eye className="mr-1" />}
+                    {revealed ? 'Hide' : 'Show'}
+                  </Button>
+                )}
+              </div>
+              {multiline ? (
+                <Textarea
+                  id="value"
+                  value={formData.value}
+                  onChange={(e) => setFormData({ ...formData, value: e.target.value })}
+                  placeholder={mode === 'edit' ? 'Leave blank to keep current value' : 'Paste the value'}
+                  required={mode === 'add'}
+                  rows={6}
+                  spellCheck={false}
+                  autoComplete="off"
+                  data-revealed={revealed}
+                  // Masked until "Show": blurred, so it can't be read over a shoulder or in a screenshot.
+                  className={`bg-muted/30 border-border/50 font-mono text-xs resize-y ${revealed ? '' : 'blur-sm focus:blur-sm select-none'}`}
+                />
+              ) : (
+                <Input
+                  id="value"
+                  type="password"
+                  value={formData.value}
+                  onChange={(e) =>
+                    setFormData({ ...formData, value: e.target.value })
+                  }
+                  placeholder={mode === 'edit' ? 'Leave blank to keep current value' : 'Enter your secret'}
+                  required={mode === 'add'}
+                  autoComplete="off"
+                  className="bg-muted/30 border-border/50 font-mono"
+                />
+              )}
+              {info?.hint && <p className="text-xs text-muted-foreground">{info.hint}</p>}
               {mode === 'edit' && (
                 <p className="text-xs text-muted-foreground">
                   Leave blank to keep the current value. Secret values are stored in your Azure Key Vault and are never displayed.

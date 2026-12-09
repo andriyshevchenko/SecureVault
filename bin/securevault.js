@@ -56,7 +56,7 @@ the port and token of the running dashboard are in session.json in the SecureVau
   DELETE /api/profiles/:id             Delete profile. Returns 204.
   GET    /api/health                   Returns {status: "ok"}
 
-CATEGORIES (for secret creation): password, api-key, token, certificate, note, other
+CATEGORIES (for secret creation): password, api-key, token, oauth-client, connection-string, webhook, ssh-key, encryption-key, certificate, license-key, recovery-codes, crypto-wallet, note, other
 `.trim());
 }
 

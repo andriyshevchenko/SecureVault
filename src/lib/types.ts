@@ -1,4 +1,18 @@
-export type SecretCategory = 'password' | 'api-key' | 'token' | 'certificate' | 'note' | 'other'
+export type SecretCategory =
+  | 'password'
+  | 'api-key'
+  | 'token'
+  | 'oauth-client'
+  | 'connection-string'
+  | 'webhook'
+  | 'ssh-key'
+  | 'encryption-key'
+  | 'certificate'
+  | 'license-key'
+  | 'recovery-codes'
+  | 'crypto-wallet'
+  | 'note'
+  | 'other'
 
 export interface Secret {
   id: string

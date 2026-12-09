@@ -27,7 +27,15 @@ const categoryColors: Record<string, string> = {
   password: 'bg-blue-500/10 text-blue-400 border-blue-500/20',
   'api-key': 'bg-purple-500/10 text-purple-400 border-purple-500/20',
   token: 'bg-yellow-500/10 text-yellow-400 border-yellow-500/20',
+  'oauth-client': 'bg-violet-500/10 text-violet-400 border-violet-500/20',
+  'connection-string': 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20',
+  webhook: 'bg-sky-500/10 text-sky-400 border-sky-500/20',
+  'ssh-key': 'bg-teal-500/10 text-teal-400 border-teal-500/20',
+  'encryption-key': 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20',
   certificate: 'bg-orange-500/10 text-orange-400 border-orange-500/20',
+  'license-key': 'bg-lime-500/10 text-lime-400 border-lime-500/20',
+  'recovery-codes': 'bg-rose-500/10 text-rose-400 border-rose-500/20',
+  'crypto-wallet': 'bg-amber-500/10 text-amber-400 border-amber-500/20',
   note: 'bg-green-500/10 text-green-400 border-green-500/20',
   other: 'bg-gray-500/10 text-gray-400 border-gray-500/20',
 }
@@ -35,6 +43,8 @@ const categoryColors: Record<string, string> = {
 const categoryLabels: Record<string, string> = Object.fromEntries(
   CATEGORIES.map(c => [c.value, c.label])
 )
+// A category this dashboard doesn't know yet (e.g. added by a newer version on another computer).
+const labelFor = (category: string) => categoryLabels[category] ?? category
 
 export function SecretCard({ secret, onEdit, onDelete }: SecretCardProps) {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
@@ -54,9 +64,9 @@ export function SecretCard({ secret, onEdit, onDelete }: SecretCardProps) {
             </CardTitle>
             <Badge
               variant="outline"
-              className={cn('text-xs border shrink-0', categoryColors[secret.category])}
+              className={cn('text-xs border shrink-0', categoryColors[secret.category] ?? categoryColors.other)}
             >
-              {categoryLabels[secret.category]}
+              {labelFor(secret.category)}
             </Badge>
           </div>
         </CardHeader>

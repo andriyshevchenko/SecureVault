@@ -7,14 +7,16 @@ import { cn } from '@/lib/utils'
 interface CategoryFilterProps {
   selected: SecretCategory | 'all'
   onSelect: (category: SecretCategory | 'all') => void
+  /** Categories that have at least one secret; only these get a button. Omit to show all. */
+  available?: ReadonlySet<string>
 }
 
-const categories: { value: SecretCategory | 'all'; label: string }[] = [
-  { value: 'all', label: 'All' },
-  ...CATEGORIES,
-]
-
-export function CategoryFilter({ selected, onSelect }: CategoryFilterProps) {
+export function CategoryFilter({ selected, onSelect, available }: CategoryFilterProps) {
+  // With many types, show only the ones in use (and the selected one) to keep the bar short.
+  const categories: { value: SecretCategory | 'all'; label: string }[] = [
+    { value: 'all', label: 'All' },
+    ...CATEGORIES.filter((c) => !available || available.has(c.value) || c.value === selected),
+  ]
   return (
     <div className="flex items-center gap-2 flex-wrap">
       <Folders className="text-muted-foreground hidden md:block" weight="duotone" />
