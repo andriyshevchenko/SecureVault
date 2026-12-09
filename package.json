@@ -1,7 +1,7 @@
 {
     "name": "@mcborov01/securevault",
     "private": false,
-    "version": "3.0.0",
+    "version": "3.0.1",
     "type": "module",
     "description": "Secret manager backed by Azure Key Vault (provider-based) with a local dashboard and env-var injection for any command",
     "keywords": [
@@ -155,6 +155,7 @@
         "server/migration.js",
         "server/profileStore.js",
         "server/runtime.js",
+        "server/session.js",
         "server/vaultService.js",
         "server/legacy",
         "server/providers",
