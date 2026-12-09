@@ -66,6 +66,8 @@ export interface ProviderStatus {
   location: string
   tenantId: string
   portalUrl: string | null
+  budget: BudgetSettings | null
+  budgetUrl: string | null
 }
 
 export interface MigrationInfo {
@@ -82,7 +84,7 @@ export type JobStatus = 'running' | 'succeeded' | 'failed'
 export interface JobStep {
   key: string
   label: string
-  status: 'running' | 'done' | 'failed'
+  status: 'running' | 'done' | 'warning' | 'failed'
   detail: string | null
 }
 
@@ -129,6 +131,37 @@ export interface ProvisionResult {
   vaultName: string
   vaultUri: string
   reused: boolean
+  createdSubscription?: { subscriptionId: string; displayName: string } | null
+}
+
+export interface BillingScope {
+  billingScope: string
+  label: string
+  currency: string | null
+  accountName: string
+}
+
+export interface BillingOptions {
+  canCreate: boolean
+  reason: 'ok' | 'individual-legacy' | 'no-billing-access' | 'no-permission'
+  scopes: BillingScope[]
+  suggestedEmail: string
+}
+
+export interface BudgetSettings {
+  amount: number
+  emails: string[]
+  currency?: string | null
+}
+
+export interface ProvisionRequest {
+  mode: 'existing' | 'create'
+  subscriptionId?: string
+  tenantId?: string
+  newSubscription?: { billingScope: string; displayName: string }
+  budget?: BudgetSettings
+  location: string
+  resourceGroup?: string
 }
 
 export interface MigrationReport {

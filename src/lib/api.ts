@@ -11,6 +11,8 @@ import {
   ProvisionResult,
   MigrationReport,
   MigrationInfo,
+  BillingOptions,
+  ProvisionRequest,
 } from './types'
 
 // The dashboard is served by the API server itself, so the API is same-origin.
@@ -179,7 +181,11 @@ export class ApiClient {
     return this.request<AzureLocation[]>(`/azure/locations?${q}`)
   }
 
-  static async provision(params: { subscriptionId: string; tenantId: string; location: string; resourceGroup?: string }): Promise<Job<ProvisionResult>> {
+  static async getBillingOptions(): Promise<BillingOptions> {
+    return this.request<BillingOptions>('/azure/billing')
+  }
+
+  static async provision(params: ProvisionRequest): Promise<Job<ProvisionResult>> {
     return this.request<Job<ProvisionResult>>('/setup/provision', {
       method: 'POST',
       body: JSON.stringify(params),

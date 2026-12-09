@@ -163,6 +163,27 @@ describe('ApiClient', () => {
     })
   })
 
+  describe('subscription creation', () => {
+    it('asks for billing options and sends a create request with the budget', async () => {
+      const fetchMock = global.fetch as ReturnType<typeof vi.fn>
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ canCreate: true, reason: 'ok', scopes: [], suggestedEmail: '' }) })
+      expect((await ApiClient.getBillingOptions()).canCreate).toBe(true)
+      expect(fetchMock.mock.calls[0][0]).toBe('/api/azure/billing')
+
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 202, json: async () => ({ id: 'job', status: 'running', steps: [] }) })
+      await ApiClient.provision({
+        mode: 'create',
+        newSubscription: { billingScope: '/providers/Microsoft.Billing/billingAccounts/a', displayName: 'SecureVault' },
+        budget: { amount: 5, emails: ['me@example.com'] },
+        location: 'westeurope',
+      })
+      const [url, init] = fetchMock.mock.calls[1]
+      expect(url).toBe('/api/setup/provision')
+      expect(init.method).toBe('POST')
+      expect(JSON.parse(init.body)).toEqual(expect.objectContaining({ mode: 'create', budget: { amount: 5, emails: ['me@example.com'] } }))
+    })
+  })
+
   describe('errors', () => {
     it('exposes the server error code so the UI can react to an expired sign-in', async () => {
       ;(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({

@@ -1,5 +1,5 @@
 import { Job } from '@/lib/types'
-import { CheckCircle, CircleNotch, XCircle } from '@phosphor-icons/react'
+import { CheckCircle, CircleNotch, Warning, XCircle } from '@phosphor-icons/react'
 
 export function JobProgress({ job }: { job: Job | null }) {
   if (!job) return null
@@ -12,11 +12,14 @@ export function JobProgress({ job }: { job: Job | null }) {
               {step.status === 'done' && <CheckCircle className="text-emerald-400" size={18} weight="fill" />}
               {step.status === 'running' && <CircleNotch className="text-accent animate-spin" size={18} />}
               {step.status === 'failed' && <XCircle className="text-red-400" size={18} weight="fill" />}
+              {step.status === 'warning' && <Warning className="text-amber-300" size={18} weight="fill" />}
             </span>
             <span>
-              <span className="sr-only">{step.status === 'done' ? 'Done: ' : step.status === 'failed' ? 'Failed: ' : 'In progress: '}</span>
+              <span className="sr-only">{step.status === 'done' ? 'Done: ' : step.status === 'failed' ? 'Failed: ' : step.status === 'warning' ? 'Done with a warning: ' : 'In progress: '}</span>
               <span className={step.status === 'running' ? 'text-foreground' : 'text-muted-foreground'}>{step.label}</span>
-              {step.detail && <span className="block text-xs text-muted-foreground font-mono mt-0.5">{step.detail}</span>}
+              {step.detail && (
+                <span className={`block text-xs mt-0.5 ${step.status === 'warning' ? 'text-amber-300' : 'text-muted-foreground font-mono'}`}>{step.detail}</span>
+              )}
             </span>
           </li>
         ))}

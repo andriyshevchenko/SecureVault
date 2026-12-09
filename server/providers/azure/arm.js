@@ -78,12 +78,14 @@ export class ArmClient {
     }
   }
 
+  /** Collects `value` across pages. `options.method` applies to the first request only (e.g. POST list actions). */
   async list(path, options = {}) {
+    const { method = 'GET', ...rest } = options;
     const items = [];
     let next = path;
     let first = true;
     while (next) {
-      const { body } = await this.request('GET', next, first ? options : { tenantId: options.tenantId });
+      const { body } = await this.request(first ? method : 'GET', next, first ? rest : { tenantId: rest.tenantId });
       first = false;
       items.push(...(body?.value ?? []));
       next = body?.nextLink ?? null;
