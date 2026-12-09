@@ -6,7 +6,8 @@ import { VaultService, VALID_CATEGORIES, NO_PREVIEW_CATEGORIES, computePreview }
 import { ids } from './helpers.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+// Normalise CRLF: Windows checkouts may convert line endings.
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n');
 
 describe('secret types', () => {
   it('the dashboard, its TypeScript type, the card colours and the CLI help list exactly the server categories', () => {
