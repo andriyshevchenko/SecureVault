@@ -58,6 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added validation for loaded metadata to handle corrupted files gracefully
 - Extracted persistence functions to separate module for better testability
 
+## [3.1.1] - 2026-12-09
+
+### Fixed
+- The "Create a new subscription for SecureVault" choice is now always shown. When it is not possible for your account, or the billing check failed, it is disabled with the reason, instead of being hidden.
+
 ## [3.1.0] - 2026-12-09
 
 ### Added
